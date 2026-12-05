@@ -2,4 +2,4 @@
 // (`nizam version`, usage banner). Release builds stamp this from the
 // version tag before the self-host build (see release.yml, "Stamp
 // version from tag"); development builds report the value as committed.
-public let NIZAM_VERSION as String = "0.1.0"
+public let NIZAM_VERSION as String = "0.2.0"

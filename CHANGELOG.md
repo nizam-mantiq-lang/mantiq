@@ -1,0 +1,79 @@
+# Changelog
+
+All notable changes to the Nizam/Mantiq compiler are documented here.
+The format follows [Keep a Changelog](https://keepachangelog.com/); versions
+are tagged (`v*`) and built by the release workflow (tag stamps
+`src/version.nz`, builds the toolchain, packages deb/rpm/archlinux, and
+publishes the GitHub Release + apt repo).
+
+## [0.2.0] — 2026-12-06
+
+First release with a persistent JIT/REPL story: snippets compile as their
+own `.so` modules chained by dlopen, so an interactive session only ever
+compiles the NEW code.
+
+### Added — language
+
+- Hex integer literals (`0xFF`, `0xdeadbeef`) with full literal-width
+  handling; plus a sema check for fn-type parameter mismatches.
+- One-line function bodies: `fn f(v as i32) as i32: return v + 5`.
+- Unannotated function return types are inferred when the body returns a
+  single concrete type.
+- REPL forward references across snippets: declare
+  `extern fn f(...) as T` in an earlier snippet, define it later — sema
+  merges the declaration and definition into one symbol and call sites
+  bind through the `.so` chain.
+
+### Fixed — compiler
+
+- Implicit `String` → `cstr` coercion passed the struct ADDRESS instead of
+  the string data pointer (miscompilation of any implicit-coercion call).
+- Native link fallback (`|| gcc` / `|| clang` segments of the link command)
+  had shifted arguments — the output file was treated as an input, so any
+  host without `zig cc` could not link. Masked locally by zig's presence.
+- Missing-import diagnostics for member calls now name the actual missing
+  symbol; a String literal returned from a String-typed function
+  materializes correctly.
+- REPL: blank lines inside a function body no longer terminate the snippet
+  (the blank-line delimiter only applies outside an open body).
+- A String literal passed at a String-typed parameter compiled incorrectly.
+
+### Added — JIT / REPL (Flutter-style hot-reload target)
+
+- **Per-module `.so` cache**: each snippet compiles as its own module;
+  `repl_stub_cutoff` makes codegen emit `declare` (not `define`) for
+  functions from prior chained snippets — the `.so` chain IS the cache,
+  nothing prior is recompiled.
+- **Struct-layout change detection**: a REPL struct redefinition whose
+  field layout changed now reports explicitly that a hot restart is
+  required (layout changes alter the by-value ABI); identical-layout
+  redeclarations get a distinct message. Layouts are never silently mixed.
+- **Fn-typed globals and closures**: calls through fn-typed global
+  variables dispatch indirect (they previously collided with the global's
+  IR definition); closure literal bodies emit correct IR (bare-return
+  bodies and return types); closure thunk names are row-stable across
+  snippet modules. Documented semantic: a stored fn pointer binds the body
+  present at first load (value semantics).
+- **Lazy cross-module resolution**: once the `.so` chain is live, an
+  imported module's first full load generates a validated interface stub
+  (`extern fn` headers + verbatim type declarations), cached by content
+  hash; unchanged modules then parse the stub instead of their full
+  source (measured on a 10-module framework: per-snippet sema 128→70ms,
+  codegen 61→28ms). Modules with constructs the stub cannot represent
+  (one-line/multi-row/modified/async/generic fns, module-level vars,
+  macros, classes) keep full-loading. The clangshim now skips its
+  unreachable-from-main sweep for shared-library outputs — a `.so`'s
+  defines are its interface; the chain references them.
+
+### Toolchain / packaging
+
+- `nizam version` is stamped from the single constant `src/version.nz`;
+  release builds carry the tag version, dev builds read the constant —
+  no stale baked-in version string anymore.
+- apt repo `Release` file no longer lists a self-referencing entry.
+
+## [0.1.0] — 2026-12-03
+
+First packaged release (distribution CI): tag-triggered workflow building
+the toolchain, deb/rpm/archlinux packages via nfpm, a linux-x86_64
+tarball, the Pages-hosted apt repo, and native+wasm release canaries.

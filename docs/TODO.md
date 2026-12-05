@@ -44,7 +44,7 @@ diagnostics. Found via `probes/p33c.nz` and the self-JIT work.
   bare-ptr param can only be cstr. Suite 50/50, canary exact,
   fmt idempotent.
 
-- [ ] **Native link: `|| clang` fallback has shifted arguments** (found
+- [x] **Native link: `|| clang` fallback has shifted arguments** (found
   2026-12-02 in the release CI): the last element of the link chain
   (main.nz ~1263) feeds clang misaligned args — output file treated as
   input (`clang: error: no such file or directory: 'nizam'`,
