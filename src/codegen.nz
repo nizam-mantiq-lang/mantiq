@@ -1509,9 +1509,19 @@ struct LLVMCodegen:
         (deref self).label_counter = (deref self).label_counter + 1 to i32
         return buf
 
-    public fn fresh_closure_name(self as ptr[LLVMCodegen]) as ptr[u8]:
+    public fn fresh_closure_name(self as ptr[LLVMCodegen], node as ptr[Node]) as ptr[u8]:
+        // JIT S2 (per-module .so cache): the name must be stable ACROSS
+        // snippet modules. The per-instance counter resets to 1 on every
+        // compile, so two snippets each defining a closure literal emitted
+        // the same @__closure_1 — the .so chain kept the first definition
+        // and the later global silently bound to the wrong body. Names are
+        // now derived from the closure's source row (unique per closure in
+        // append-only REPL source; re-emitting a deferred snippet reproduces
+        // the identical name, which is idempotent for the chain) plus a
+        // per-compile suffix for monomorphised clones of the same node.
+        let sp as Span = node_span(node)
         let buf as ptr[u8] = make[u8](64 to usize) to ptr[u8]
-        let _ as i32 = sprintf(buf, "__closure_%d" to cstr, (deref self).closure_counter)
+        let _ as i32 = sprintf(buf, "__closure_r%lld_%d" to cstr, sp.start_row, (deref self).closure_counter)
         (deref self).closure_counter = (deref self).closure_counter + 1 to i32
         return buf
     // ── Statement Temporary Lifecycle ────────────────────────────────────────────
@@ -9731,6 +9741,16 @@ struct LLVMCodegen:
                         is_closure_call = True
                 if callee_t != None to ptr[Type] and ((deref callee_t).kind == TypeKind.Closure or (deref callee_t).kind == TypeKind.Function):
                     is_closure_call = True
+            // JIT S2: fn-typed globals hold the callable repr too; go indirect
+            elif callee_t != None to ptr[Type] and ((deref callee_t).kind == TypeKind.Closure or (deref callee_t).kind == TypeKind.Function) and (deref self).global_vars.has(c_vname):
+                // fn-typed GLOBALS hold the same { ptr, ptr } callable repr
+                // as fn-typed locals, so the call must go indirect (load the
+                // value, call through the pair). Previously only var_slots
+                // were checked: a global fn-typed variable's call fell to the
+                // unknown-callee tail, emitting `declare i64 @g(i64)` +
+                // `call i64 @g(...)` — colliding with the `@g = global`
+                // definition re-emitted in the same module.
+                is_closure_call = True
         elif is_closure_member_field:
             is_closure_call = True
         elif callee != None to ptr[Node] and node_kind(callee) != NodeType.MemberExpr:
@@ -17481,7 +17501,7 @@ struct LLVMCodegen:
         return reg
 
     public fn emit_closure_expr(self as ptr[LLVMCodegen], node as ptr[Node]) as ptr[u8]:
-        let fn_name as ptr[u8] = self.fresh_closure_name()
+        let fn_name as ptr[u8] = self.fresh_closure_name(node)
         let params as List[ptr[Node]] = node_params(node)
         let body as ptr[Node] = node_body(node)
         let captured as List[String] = node_captured_vars(node)
@@ -17606,8 +17626,25 @@ struct LLVMCodegen:
 
                 ci = ci + 1 to i64
         if body != None to ptr[Node]:
+            // JIT S2: returns inside the closure body read current_return_type
+            // — without setting it here, a block-body closure's `return <expr>`
+            // used the ENCLOSING function's return type (e.g. main's i32) and
+            // truncated to it (`ret i32` in an i64 closure). Save/restore so
+            // the enclosing context is unaffected after the outlined body.
+            let saved_crt as String = (deref self).current_return_type
+            (deref self).current_return_type = ret_type
             if node_kind(body) != NodeType.BlockStmt:
-                let ret_reg as ptr[u8] = self.emit_expr(body)
+                // The body may be a bare `return <expr>` statement (single-line
+                // closure) — emit_expr has no ReturnStmt branch, so unwrapping
+                // to the value expression is required; previously it fell
+                // through to the "void" fallback: `ret i64 void` (invalid IR).
+                var ret_reg as ptr[u8] = "void" to ptr[u8]
+                if node_kind(body) == NodeType.ReturnStmt:
+                    let rv as ptr[Node] = node_body(body)
+                    if rv != None to ptr[Node]:
+                        ret_reg = self.emit_expr(rv)
+                else:
+                    ret_reg = self.emit_expr(body)
                 if strcmp(ret_type.data to cstr, "void" to cstr) == 0:
                     append_cstr(ref (deref self).main_out, "  ret void\n")
                 else:
@@ -17620,6 +17657,7 @@ struct LLVMCodegen:
                 self.emit_node(body)
                 if strcmp(ret_type.data to cstr, "void" to cstr) == 0:
                     append_cstr(ref (deref self).main_out, "  ret void\n")
+            (deref self).current_return_type = saved_crt
         append_cstr(ref (deref self).main_out, "}\n\n")
 
         let fn_code as String = (deref self).main_out.to_string()

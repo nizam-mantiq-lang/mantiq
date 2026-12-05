@@ -286,8 +286,13 @@ Known gaps for Flutter-style UI hot reload (the target use case):
   changes its field layout — ... a hot restart is required", E0102); an
   identical-layout redeclaration says "remove the duplicate
   declaration". Never silently mixes layouts.
-- Fn-pointer/indirect calls bind at the first load; a redefined fn
-  reached only through a stored pointer keeps the old body.
+- Fn-pointer/indirect calls: RESOLVED as of 2026-12-05 — fn-typed
+  globals and closure variables both dispatch through the `{ ptr, ptr }`
+  callable pair (indirect call), closure literal bodies emit correct
+  IR, and closure thunk names are row-stable across snippet modules.
+  Documented semantic: a stored fn pointer binds the body present at
+  first load — a redefined fn reached only through a stored pointer
+  keeps the old body (value semantics).
 
 **Per-module `.so` cache (2026-12-04):** the "whole-session recompile
 per snippet" concern is resolved at the code level — each snippet now

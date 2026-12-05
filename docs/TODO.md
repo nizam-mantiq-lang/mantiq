@@ -216,10 +216,30 @@ Documented in `docs/jit-design.md` (self-JIT addendum). In order:
   error — codegen would double-emit `%name = type`). File mode keeps
   the plain E0102. Verified: added-field and type-only changes →
   restart message; identical redeclaration → remove-duplicate message.
-- [ ] **Fn-pointer/indirect calls bind at first load** — a redefined fn
-  reached only through a stored pointer keeps the old body. Options:
-  dispatch-table indirection for `fn`-typed globals, or document as a
-  reload semantic.
+- [x] **Fn-pointer/indirect calls bind at first load** (DONE 2026-12-05).
+  Three codegen defects found and fixed, plus one semantic documented:
+  (a) a call through a fn-typed GLOBAL variable went to the direct-call
+  tail — `declare i64 @g(i64)` + `call i64 @g(...)` — colliding with
+  the `@g = global` definition in the same module; the indirect-call
+  dispatch (`is_closure_call`) only consulted var_slots (locals), so
+  fn-typed globals now also dispatch indirect (load the `{ ptr, ptr }`
+  callable pair, call through it). (b) A closure literal whose body is
+  a bare `return <expr>` (single-line closure) emitted `ret i64 void`
+  — emit_expr has no ReturnStmt branch; the value is now unwrapped
+  before emission. (c) A closure with a block body emitted its returns
+  with the ENCLOSING function's `current_return_type` (e.g. main's i32,
+  truncating an i64 closure) — emit_closure_expr now sets/restores it
+  around the outlined body. (d) Closure thunk names were per-compile
+  (`__closure_1` in every snippet module) — the .so chain kept the
+  first definition and later globals silently bound to the wrong body;
+  names are now row-stable (`__closure_r<row>_<n>`, idempotent for
+  deferred-snippet re-emission). Semantic (documented, not changed): a
+  stored fn pointer binds the body present at first load — a redefined
+  fn reached only through a stored pointer keeps the old body (value
+  semantics; the direct call binds the new version). Verified: REPL
+  `g(5)` indirect through a fn-typed global; closure vars with
+  bare-return and block bodies across snippets (v1 10, v2 15, v3 105);
+  redefinition semantics (`g(5)=10 direct=50`).
 
 ## 3. Distribution prerequisites (before apt/pacman packages)
 
