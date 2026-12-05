@@ -204,9 +204,18 @@ Documented in `docs/jit-design.md` (self-JIT addendum). In order:
   redefinition keeps old-row code on v0 while new-row code binds
   `.r1` (`B h3=6 direct=30`). Bare un-declared forward refs still
   E0101 — statically typed, the signature must come from somewhere.
-- [ ] **Struct-layout changes = hot restart** (by-value aggregate ABI).
-  Detect and emit a clear "restart required" message rather than
-  silently mixing layouts.
+- [x] **Struct-layout changes = hot restart** (DONE 2026-12-05). Struct
+  redefinitions never silently mixed layouts (duplicate struct
+  declaration, E0102) but the message didn't say why it matters. sema
+  now compares the previous declaration's field layout (names + type
+  annots + order, via `sema_struct_layouts_match` in sema.nz) in the
+  REPL global scope: a DIFFERENT layout reports "redefinition changes
+  its field layout — layout changes alter the by-value ABI, so a hot
+  restart is required"; an IDENTICAL layout reports "redeclared with an
+  identical field layout — remove the duplicate declaration" (still an
+  error — codegen would double-emit `%name = type`). File mode keeps
+  the plain E0102. Verified: added-field and type-only changes →
+  restart message; identical redeclaration → remove-duplicate message.
 - [ ] **Fn-pointer/indirect calls bind at first load** — a redefined fn
   reached only through a stored pointer keeps the old body. Options:
   dispatch-table indirection for `fn`-typed globals, or document as a

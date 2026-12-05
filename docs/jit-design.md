@@ -281,7 +281,11 @@ Known gaps for Flutter-style UI hot reload (the target use case):
   the per-module `.so` note below). UI-framework scale wants lazy
   cross-module resolution so unchanged modules aren't re-parsed.
 - Struct-layout changes are hot-restart, not hot-reload (by-value
-  aggregate ABI).
+  aggregate ABI). DETECTED as of 2026-12-05: a REPL struct redefinition
+  with a changed field layout now says so explicitly ("redefinition
+  changes its field layout — ... a hot restart is required", E0102); an
+  identical-layout redeclaration says "remove the duplicate
+  declaration". Never silently mixes layouts.
 - Fn-pointer/indirect calls bind at the first load; a redefined fn
   reached only through a stored pointer keeps the old body.
 

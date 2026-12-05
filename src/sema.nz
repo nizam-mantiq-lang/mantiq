@@ -57,6 +57,54 @@ fn make_symbol(name as String, kind as SymbolKind, decl_node as ptr[Node]) as pt
     return sym
 
 
+// ── Struct layout comparison (JIT §2: hot-restart detection) ────────────────
+// A struct redefinition whose field layout (names, types, order) differs from
+// the previous declaration changes the aggregate's in-memory layout — and with
+// it the by-value ABI used at call sites and struct literals. Code compiled
+// against the old layout is invalid after the change, so the REPL can only
+// hot-restart (fresh process), never hot-reload. This helper builds a compact
+// signature "name:annot|name:annot|..." for each declaration and compares.
+
+fn sema_append_layout_sig(node as ptr[Node], out as ptr[StringBuilder]):
+    let body as ptr[Node] = node_body(node)
+    if body == None to ptr[Node]:
+        return
+    let decls_raw as List[ptr[Node]] = node_declarations(body)
+    let decls as ptr[List[ptr[Node]]] = ref decls_raw
+    let count as i64 = (deref decls).length()
+    var i as i64 = 0 to i64
+    while i < count:
+        let decl as ptr[Node] = (deref decls)[i]
+        let dk as NodeType = node_kind(decl)
+        if dk == NodeType.VarDecl or dk == NodeType.FieldDecl:
+            (deref out).append("|" to cstr)
+            let f_nm as String = node_name(decl)
+            if f_nm.data != None to ptr[u8]:
+                (deref out).append_slice(f_nm.data, f_nm.len)
+            (deref out).append(":" to cstr)
+            let ann_p as ptr[List[Option[ptr[TypeAnnotation]]]] = node_type_annots(decl)
+            if ann_p != None to ptr[List[Option[ptr[TypeAnnotation]]]] and (deref ann_p).length() > 0 to i64:
+                let opt_a as Option[ptr[TypeAnnotation]] = (deref ann_p)[0 to i64]
+                let a_ref as ptr[OptionLayout] = (ref opt_a) to ptr[OptionLayout]
+                if (deref a_ref).has_val == 1 to u8:
+                    let pa as ptr[TypeAnnotation] = (deref a_ref).val_ptr to ptr[TypeAnnotation]
+                    if pa != None to ptr[TypeAnnotation] and (deref pa).name.data != None to ptr[u8]:
+                        (deref out).append((deref pa).name.data to cstr)
+        i = i + 1 to i64
+
+
+fn sema_struct_layouts_match(old_node as ptr[Node], new_node as ptr[Node]) as bool:
+    let b_old as StringBuilder = StringBuilder.make()
+    sema_append_layout_sig(old_node, ref b_old)
+    let old_sig as String = b_old.to_string()
+    let b_new as StringBuilder = StringBuilder.make()
+    sema_append_layout_sig(new_node, ref b_new)
+    let new_sig as String = b_new.to_string()
+    if old_sig.data == None to ptr[u8] or new_sig.data == None to ptr[u8]:
+        return False
+    return strcmp(old_sig.data to cstr, new_sig.data to cstr) == 0
+
+
 fn read_file_to_str(path as cstr) as String:
     extern fn fopen(path as cstr, mode as cstr) as ptr
     extern fn fseek(stream as ptr, offset as isize, whence as i32) as i32
@@ -1476,7 +1524,29 @@ struct Sema:
         elif nt == NodeType.StructDecl:
             let name as String = node_name(node)
             if (deref (deref self).current_scope).symbols.has(name):
-                self.report_error_node("E0102" to cstr, String.make("duplicate struct declaration" to cstr), node)
+                // JIT §2 struct-layout hot-restart detection: in the REPL
+                // global scope a duplicate struct declaration is compared
+                // against the previous declaration's field layout. A
+                // DIFFERENT layout changes the by-value aggregate ABI, so
+                // the diagnostic points at the real fix (hot restart).
+                // An IDENTICAL layout is still an error — codegen would
+                // double-emit `%name = type` — but the message says the
+                // declaration is a no-op rather than a reload hazard.
+                let old_sym as ptr[Symbol] = (deref (deref self).current_scope).symbols[name]
+                let old_node as ptr[Node] = (deref old_sym).decl_node
+                if sema_repl_mode and (deref (deref self).current_scope).parent == None to ptr[Scope] and old_node != None to ptr[Node]:
+                    let msg as StringBuilder = StringBuilder.make()
+                    msg.append("struct `" to cstr)
+                    if name.data != None to ptr[u8]:
+                        msg.append_slice(name.data, name.len)
+                    if sema_struct_layouts_match(old_node, node):
+                        msg.append("` redeclared with an identical field layout — remove the duplicate declaration" to cstr)
+                    else:
+                        msg.append("` redefinition changes its field layout — layout changes alter the by-value ABI, so a hot restart is required" to cstr)
+                    self.report_error_node("E0102" to cstr, msg.to_string(), node)
+                    msg.deinit()
+                else:
+                    self.report_error_node("E0102" to cstr, String.make("duplicate struct declaration" to cstr), node)
             else:
                 let sym as ptr[Symbol] = make_symbol(name, SymbolKind.Struct, node)
                 (deref (deref self).current_scope).symbols[name] = sym
