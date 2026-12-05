@@ -19,7 +19,7 @@ from error import DiagnosticEngine
 from fmt import fmt_transform
 from layout import Target
 from lower import Lowerer, make_lowerer_from_cstr, make_lowerer_mantiq_from_cstr, monomorphize_program, monomorphize_with_sources
-from sema import Sema, set_sema_repl_mode
+from sema import Sema, set_sema_iface_mode, set_sema_repl_mode
 from symbols import ImportDeclData, ImportKind, LanguageMode, Node, NodeType, OptionLayout, Scope, Span, Symbol, TypeAnnotation, make_node, node_body, node_cond, node_declarations, node_else_branch, node_imported_symbols, node_kind, node_left, node_name, node_params, node_return_type_annot, node_right, node_span, node_target, node_then_branch, node_type_annots, set_node_declarations
 from typecheck import TypeChecker
 from types import Type, TypeKind, make_type
@@ -2056,11 +2056,18 @@ fn start_repl(
             repl_soshared = True
             set_repl_extern_globals(True)
             set_repl_stub_row(repl_stub_cutoff)
+            // JIT §2 lazy cross-module resolution: stub imported modules
+            // only once the chain is live (cutoff > 0 — an executing
+            // snippet has committed, so module bodies are resolvable from
+            // a dlopen'd .so). Fresh sessions and resume-without-chain
+            // fully load modules until the first commit.
+            set_sema_iface_mode(repl_stub_cutoff > 0 to i64)
             let _so as i32 = sprintf(out_buf, "/tmp/nizam_repl_%d_%d.so" to cstr, pidv, snip_no)
         else:
             repl_soshared = False
             set_repl_extern_globals(False)
             set_repl_stub_row(0)
+            set_sema_iface_mode(False)
             let _so as i32 = sprintf(out_buf, "/tmp/nizam_repl_%d_%d" to cstr, pidv, snip_no)
         var perf as PerfState = perf_init()
         perf.enabled = prof_flag

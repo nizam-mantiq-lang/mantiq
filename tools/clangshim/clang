@@ -28,6 +28,15 @@ if [ "${NIZAM_SHIM_ASAN:-0}" = "1" ]; then
 fi
 
 if [ -n "$llfile" ] && [ -f "$llfile" ]; then
+    # Shared-library outputs (.so chain members) keep ALL their defines —
+    # later .so's reference earlier ones' symbols, so the sweep's
+    # unreachable-from-main policy would break the chain. See filter.py.
+    for a in "$@"; do
+        if [ "$a" = "-shared" ]; then
+            export NIZAM_FILTER_NO_SWEEP=1
+            break
+        fi
+    done
     if $FILTER "$llfile"; then
         filt="${llfile%.ll}.cgfilt.ll"
         newargs=()

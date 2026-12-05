@@ -240,6 +240,38 @@ Documented in `docs/jit-design.md` (self-JIT addendum). In order:
   `g(5)` indirect through a fn-typed global; closure vars with
   bare-return and block bodies across snippets (v1 10, v2 15, v3 105);
   redefinition semantics (`g(5)=10 direct=50`).
+- [x] **Lazy cross-module resolution (interface-stub fast path)** (DONE
+  2026-12-05): imported modules were re-parsed+sema'd+codegen'd on EVERY
+  snippet (10-module/6K-line framework: sema ~130ms per snippet, all
+  module fn bodies re-emitted as defines into every .ll). Now: when the
+  REPL `.so` chain is live (`repl_stub_cutoff > 0` — an executing
+  snippet has committed, so module bodies are resolvable from a
+  dlopen'd `.so`), the FIRST full load of each module generates an
+  interface stub — `extern fn` headers + verbatim struct/enum/union/
+  interface/import decls — validated by re-parse (decl count preserved,
+  every struct's field layout matches the original via
+  `sema_struct_layouts_match`), and cached under
+  `$HOME/.cache/nizam/modiface_<content-hash>.nz`. Later compiles of
+  UNCHANGED content parse the stub instead (changed content hashes
+  differently → full load, i.e. today's behavior; the stub-path flags
+  gate on `set_sema_iface_mode(repl_stub_cutoff > 0)` per compile, so
+  fresh sessions and resume-without-chain fully load until the first
+  commit). Enabler (tools/clangshim): `sweep_dead_erased` skipped for
+  `-shared` outputs — a shared library's defines are its interface (the
+  chain dlopens each `.so` and later `.so`s reference earlier ones'
+  symbols; the sweep's unreachable-from-main policy silently stripped
+  every module fn that earlier snippets hadn't called, so stub declares
+  JITERR'd). Measured (10-module framework): steady-state sema 128→70ms,
+  codegen 61→28ms, results byte-identical (`I1 r=3, I2 r=5`); .ll shows
+  0 defines / 2000 declares for stubbed modules. Remaining linear cost
+  is the LOWERER's per-fn cost (~30-60µs/fn — an extern fn lowers nearly
+  as expensively as a fn with a body), not sema itself: dropping to
+  O(1) module loads wants symbol-level caching (synthesize extern
+  FunDecl nodes from a serialized signature cache, skipping
+  tree-sitter+lowering entirely) — follow-up. Stub generation aborts
+  conservatively (module keeps full-loading) on: one-line fns, multi-row
+  fn signatures, `public`/`private`-modified fns, async fns, generic
+  fns/structs, module-level VarDecls, macros, classes.
 
 ## 3. Distribution prerequisites (before apt/pacman packages)
 

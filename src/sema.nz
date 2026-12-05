@@ -12,6 +12,7 @@ from types import Type, TypeKind, make_type
 
 extern fn sprintf(str as ptr[u8], format as cstr, ...) as i32
 extern fn free(p as ptr)
+extern fn malloc(size as usize) as ptr
 
 
 struct OptionLayout:
@@ -103,6 +104,114 @@ fn sema_struct_layouts_match(old_node as ptr[Node], new_node as ptr[Node]) as bo
     if old_sig.data == None to ptr[u8] or new_sig.data == None to ptr[u8]:
         return False
     return strcmp(old_sig.data to cstr, new_sig.data to cstr) == 0
+
+
+// ── Interface-stub fast path (JIT §2: lazy cross-module resolution) ─────────
+// With the REPL .so chain live, an imported module's fn bodies already live
+// in a dlopen'd .so from an earlier snippet. Re-parsing the module's full
+// source on every snippet is wasted work that grows linearly with session
+// size. Instead: on the FIRST full load of a module (chain live), generate a
+// tiny interface stub — `extern fn` headers (bodies resolve from the .so
+// chain at dlopen) plus verbatim struct/enum/union/interface/import decls
+// (types must re-parse in full) — validate it by re-parsing, and cache it
+// under $HOME/.cache/nizam/modiface_<content-hash>.nz. Later compiles of the
+// SAME content parse the stub instead: parse+sema+codegen drop to O(iface).
+// Changed content hashes differently → full load (today's behavior). Any
+// unusual construct (one-line fn, multi-row fn header, async/generic fn,
+// modified fn, module-level VarDecl, macro, class) aborts generation — that
+// module keeps full-loading, i.e. exactly the pre-feature behavior.
+
+var sema_iface_mode as bool = False
+
+
+public fn set_sema_iface_mode(v as bool):
+    sema_iface_mode = v
+
+
+fn sema_iface_fnv1a32(data as ptr[u8], len as usize, seed as i64) as i64:
+    var hash as i64 = seed
+    let m32 as i64 = 4294967295
+    var i as usize = 0 to usize
+    while i < len:
+        hash = (hash ^ (data[i] to i64)) & m32
+        hash = (hash * 16777619) & m32
+        i = i + 1 to usize
+    return hash
+
+
+fn sema_iface_hash(data as cstr, len as usize) as String:
+    extern fn sprintf(str as ptr[u8], format as cstr, ...) as i32
+    let buf as ptr[u8] = malloc(17 to usize) to ptr[u8]
+    let h1 as i64 = sema_iface_fnv1a32(data to ptr[u8], len, 2166136261)
+    let h2 as i64 = sema_iface_fnv1a32(data to ptr[u8], len, 3141592653)
+    let _sp as i32 = sprintf(buf, "%08lx%08lx" to cstr, h1, h2)
+    let s as String = String.make(buf to cstr)
+    free(buf to ptr)
+    return s
+
+
+fn sema_iface_path(content as String) as String:
+    extern fn getenv(name as cstr) as cstr
+    let home as cstr = getenv("HOME" to cstr)
+    if home == None to cstr:
+        return String.make("" to cstr)
+    let h as String = sema_iface_hash(content.data to cstr, content.len)
+    let sb as StringBuilder = StringBuilder.make()
+    sb.append(home)
+    sb.append("/.cache/nizam/modiface_" to cstr)
+    sb.append(h.data to cstr)
+    sb.append(".nz" to cstr)
+    return sb.to_string()
+
+
+// Text of rows r1..r2 inclusive (1-based), newline-joined, no trailing '\n'.
+fn sema_row_slice(content as String, r1 as i64, r2 as i64) as String:
+    let out as StringBuilder = StringBuilder.make()
+    var row as i64 = 1 to i64
+    var start as usize = 0 to usize
+    var i as usize = 0 to usize
+    while i <= content.len:
+        if i == content.len or content.data[i] == 10 to u8:
+            if row >= r1 and row <= r2:
+                if i > start:
+                    out.append_slice((content.data to usize + start) to ptr[u8], i - start)
+                if row < r2:
+                    out.append("\n" to cstr)
+            if i == content.len:
+                break
+            start = i + 1 to usize
+            row = row + 1 to i64
+        i = i + 1 to usize
+    return out.to_string()
+
+
+// Emit `extern ` + the fn's single-row signature with the trailing ':'
+// stripped. Returns False when the header is not a plain single-row
+// signature (one-line fn, multi-row params, modifier keywords) — the caller
+// then aborts iface generation for the whole module.
+fn sema_iface_fn_header(content as String, row as i64, out as ptr[StringBuilder]) as bool:
+    let hdr as String = sema_row_slice(content, row, row)
+    if hdr.len < 3 to usize:
+        return False
+    // plain `fn` only: `public fn`/`private fn`/attribute forms have no
+    // validated extern spelling — abort.
+    if hdr.data[0] != 102 to u8 or hdr.data[1] != 110 to u8: // 'f' 'n'
+        return False
+    var e as usize = hdr.len
+    while e > 0 to usize and (hdr.data[e - 1 to usize] == 32 to u8 or hdr.data[e - 1 to usize] == 9 to u8):
+        e = e - 1 to usize
+    // signature must END with ':' on this row (one-line fns end with body
+    // code, multi-row headers end mid-parameter list — both abort)
+    if e == 0 to usize or hdr.data[e - 1 to usize] != 58 to u8:
+        return False
+    var b as usize = e - 1 to usize
+    while b > 0 to usize and (hdr.data[b - 1 to usize] == 32 to u8 or hdr.data[b - 1 to usize] == 9 to u8):
+        b = b - 1 to usize
+    (deref out).append("extern " to cstr)
+    if b > 0 to usize:
+        (deref out).append_slice(hdr.data, b)
+    (deref out).append("\n" to cstr)
+    return True
 
 
 fn read_file_to_str(path as cstr) as String:
@@ -941,6 +1050,23 @@ struct Sema:
                 return
             self.report_error_with_code("E0103" to cstr, String.make("cannot find module" to cstr), node_file_path(node, (deref self).current_file), node_span(node))
             return
+        // JIT §2 lazy cross-module resolution: interface-stub fast path.
+        // When the REPL .so chain is live (sema_iface_mode), an UNCHANGED
+        // module's fn bodies already live in a dlopen'd .so from an earlier
+        // snippet. If a cached interface stub exists for this exact content
+        // hash, parse that instead of the module source — parse+sema+
+        // codegen drop to O(iface). See the block comment above
+        // sema_iface_mode.
+        var used_stub as bool = False
+        if sema_iface_mode:
+            let ipath as String = sema_iface_path(content)
+            if ipath.len > 0 to usize:
+                let icontent as String = read_file_to_str(ipath.data to cstr)
+                if icontent.len > 0 to usize:
+                    content.deinit()
+                    content = icontent
+                    used_stub = True
+                ipath.deinit()
         if (deref self).engine != None to ptr[DiagnosticEngine]:
             (deref (deref self).engine).register_source(resolved_path, content)
 
@@ -996,6 +1122,107 @@ struct Sema:
         (deref self).loaded_modules[module_key] = mod_scope
         (deref self).module_asts[module_key] = root_ast
         (deref self).loaded_module_paths.append(resolved_path)
+
+        // JIT §2: first full load of this module in a chain-live session —
+        // generate, validate and cache an interface stub for later compiles
+        // (see the block comment above sema_iface_mode). Skipped when this
+        // load was itself served from a cached stub: its fns are already
+        // externs, there is nothing left to strip.
+        if sema_iface_mode and not used_stub:
+            let iface_sb as StringBuilder = StringBuilder.make()
+            var iface_ok as bool = True
+            let iface_decls as List[ptr[Node]] = node_declarations(root_ast)
+            let idc as i64 = iface_decls.length()
+            var idi as i64 = 0 to i64
+            while idi < idc and iface_ok:
+                let dn as ptr[Node] = iface_decls[idi]
+                let dk as NodeType = node_kind(dn)
+                if dk == NodeType.FunDecl:
+                    if node_is_extern(dn):
+                        // already an extern decl — copy verbatim
+                        // (span rows are 0-based; sema_row_slice is 1-based)
+                        let esp as Span = node_span(dn)
+                        let etxt as String = sema_row_slice(content, esp.start_row to i64 + 1, esp.end_row to i64 + 1)
+                        if etxt.len == 0 to usize:
+                            iface_ok = False
+                        else:
+                            iface_sb.append(etxt.data to cstr)
+                            iface_sb.append("\n" to cstr)
+                    elif node_is_async(dn):
+                        iface_ok = False
+                    else:
+                        let fnm as String = node_name(dn)
+                        if (deref lowerer).fun_generics.has(fnm):
+                            // generic templates need real source for the
+                            // monomorphisation re-run — abort
+                            iface_ok = False
+                        else:
+                            let dsp as Span = node_span(dn)
+                            if not sema_iface_fn_header(content, dsp.start_row to i64 + 1, ref iface_sb):
+                                iface_ok = False
+                elif dk == NodeType.StructDecl or dk == NodeType.EnumDecl or dk == NodeType.UnionDecl or dk == NodeType.InterfaceDecl or dk == NodeType.ImportDecl:
+                    let tnm as String = node_name(dn)
+                    if (deref lowerer).struct_generics.has(tnm):
+                        iface_ok = False
+                    else:
+                        let tsp as Span = node_span(dn)
+                        let ttxt as String = sema_row_slice(content, tsp.start_row to i64 + 1, tsp.end_row to i64 + 1)
+                        if ttxt.len == 0 to usize:
+                            iface_ok = False
+                        else:
+                            iface_sb.append(ttxt.data to cstr)
+                            iface_sb.append("\n" to cstr)
+                else:
+                    // module-level VarDecls (runtime globals), macros,
+                    // classes and anything unusual — abort
+                    iface_ok = False
+                idi = idi + 1 to i64
+            if iface_ok:
+                let iface_text as String = iface_sb.to_string()
+                if iface_text.len > 0 to usize:
+                    // validate the stub by re-parsing it, then check the
+                    // parse preserved the module's declaration count and
+                    // every struct's field layout (a truncated span slice
+                    // would otherwise silently cache a wrong interface)
+                    let vlower as ptr[Lowerer] = make_lowerer_from_cstr(iface_text.data to cstr, resolved_path.data to cstr)
+                    let vroot as ptr[Node] = (deref vlower).lower_source()
+                    var vok as bool = vroot != None to ptr[Node]
+                    if vok:
+                        let vdecls as List[ptr[Node]] = node_declarations(vroot)
+                        if vdecls.length() != idc:
+                            vok = False
+                        else:
+                            var vi as i64 = 0 to i64
+                            while vi < idc:
+                                let sd as ptr[Node] = vdecls[vi]
+                                let od as ptr[Node] = iface_decls[vi]
+                                if node_kind(sd) == NodeType.StructDecl:
+                                    if node_kind(od) != NodeType.StructDecl or node_name(sd).data != node_name(od).data:
+                                        vok = False
+                                    elif not sema_struct_layouts_match(od, sd):
+                                        vok = False
+                                vi = vi + 1 to i64
+                    if vok:
+                        extern fn fopen(path as cstr, mode as cstr) as ptr
+                        extern fn fwrite(p as ptr, sz as usize, n as usize, f as ptr) as usize
+                        extern fn fclose(f as ptr) as i32
+                        extern fn getenv(name as cstr) as cstr
+                        extern fn mantiq_mkdir_p(dir_path as cstr) as i32
+                        let wpath as String = sema_iface_path(content)
+                        if wpath.len > 0 to usize:
+                            var wf as ptr = fopen(wpath.data to cstr, "wb" to cstr)
+                            if wf == None to ptr:
+                                let mkhome as cstr = getenv("HOME" to cstr)
+                                if mkhome != None to cstr:
+                                    let mk_sb as StringBuilder = StringBuilder.make()
+                                    mk_sb.append(mkhome)
+                                    mk_sb.append("/.cache/nizam" to cstr)
+                                    let mk_str as String = mk_sb.to_string()
+                                    let _mk as i32 = mantiq_mkdir_p(mk_str.data to cstr)
+                                    wf = fopen(wpath.data to cstr, "wb" to cstr)
+                            if wf != None to ptr:
+                                let _fw as usize = fwrite(iface_text.data, 1 to usize, iface_text.len, wf)
+                                let _fc as i32 = fclose(wf)
 
         // Merge module declarations into root AST
         let root_prog as ptr[Node] = (deref self).root_ast

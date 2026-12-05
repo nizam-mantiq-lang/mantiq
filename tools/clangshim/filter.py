@@ -26,6 +26,7 @@ Repairs:
     sibling (@<Base>_<suffix>_<method>) exists, so any future fallback
     path that legitimately targets the erased def is unaffected.
 """
+import os
 import re
 import sys
 
@@ -170,8 +171,14 @@ def main() -> int:
         pos = first_blank + 2 if first_blank != -1 else 0
         out = out[:pos] + "".join(inject) + "\n" + out[pos:]
 
-    # 4: dead erased-copy sweep (see sweep_dead_erased docstring)
-    out = sweep_dead_erased(out)
+    # 4: dead erased-copy sweep (see sweep_dead_erased docstring).
+    # Skipped for shared-library outputs (NIZAM_FILTER_NO_SWEEP=1, set by
+    # the clang shim on -shared links): a .so's defines are its interface —
+    # the REPL executor dlopens each session .so and later .so's reference
+    # earlier ones' symbols through the DT_NEEDED chain, so defines
+    # unreachable from main are NOT dead there. Executables keep the sweep.
+    if os.environ.get("NIZAM_FILTER_NO_SWEEP") != "1":
+        out = sweep_dead_erased(out)
 
     filt = (ll[:-3] + ".cgfilt.ll") if ll.endswith(".ll") else ll + ".cgfilt.ll"
     with open(filt, "w") as f:

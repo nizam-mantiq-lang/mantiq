@@ -278,8 +278,13 @@ Known gaps for Flutter-style UI hot reload (the target use case):
   refs still E0101 (statically typed — the signature must be declared).
 - Parse+sema of the accumulated session source still runs per snippet
   (~linear in session size); only CODE emission is now incremental (see
-  the per-module `.so` note below). UI-framework scale wants lazy
-  cross-module resolution so unchanged modules aren't re-parsed.
+  the per-module `.so` note below). For IMPORTED MODULES this is now
+  amortized: unchanged module content parses a cached interface stub
+  (`extern` headers + verbatim type decls, content-hash-keyed) instead
+  of the module source — lazy cross-module resolution (see TODO.md §2).
+  The stub still goes through the lowerer per compile (~30-60µs/fn);
+  dropping to O(1) module loads wants symbol-level caching (synthesize
+  extern FunDecl nodes from serialized signatures).
 - Struct-layout changes are hot-restart, not hot-reload (by-value
   aggregate ABI). DETECTED as of 2026-12-05: a REPL struct redefinition
   with a changed field layout now says so explicitly ("redefinition
