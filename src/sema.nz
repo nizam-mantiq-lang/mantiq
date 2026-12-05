@@ -164,6 +164,40 @@ fn sema_iface_path(content as String) as String:
     return sb.to_string()
 
 
+// Self-contained recursive mkdir for the iface cache dir (port of
+// main.nz's mantiq_mkdir_p, minus the path-sane hook — callers here pass
+// only $HOME-built paths). Deliberately NOT an `extern fn` reference to
+// main.nz's definition: the cross-file extern+define merge is a §2.2-era
+// codegen feature the release bootstrap seed (one generation behind) does
+// not yet carry — the old seed's Pass 1.5 claims the name in
+// defined_functions and suppresses main.nz's definition, leaving the
+// release link with an undefined symbol.
+fn sema_mkdir_p(dir_path as cstr) as i32:
+    extern fn mkdir(path as cstr, mode as i32) as i32
+    extern fn strlen(s as cstr) as usize
+    extern fn memcpy(dest as ptr, src as ptr, n as usize) as ptr
+    extern fn access(path as cstr, mode as i32) as i32
+    if dir_path == None to cstr:
+        return 0 to i32
+    let len as usize = strlen(dir_path)
+    if len == 0 to usize or len >= 4096 to usize:
+        return 0 to i32
+    // Leak-mode: the 4KB scratch buffer is intentionally not freed.
+    let tmp as ptr[u8] = malloc(4096 to usize) to ptr[u8]
+    let _m as ptr = memcpy(tmp to ptr, dir_path to ptr, len + 1 to usize)
+    var i as usize = 1 to usize
+    while i < len:
+        if tmp[i] == 47 to u8: // '/'
+            tmp[i] = 0 to u8
+            if mkdir(tmp to cstr, 493 to i32) != 0 to i32 and access(tmp to cstr, 0 to i32) != 0 to i32:
+                return 0 to i32
+            tmp[i] = 47 to u8
+        i = i + 1 to usize
+    if mkdir(tmp to cstr, 493 to i32) != 0 to i32 and access(tmp to cstr, 0 to i32) != 0 to i32:
+        return 0 to i32
+    return 1 to i32
+
+
 // Text of rows r1..r2 inclusive (1-based), newline-joined, no trailing '\n'.
 fn sema_row_slice(content as String, r1 as i64, r2 as i64) as String:
     let out as StringBuilder = StringBuilder.make()
@@ -1207,7 +1241,6 @@ struct Sema:
                         extern fn fwrite(p as ptr, sz as usize, n as usize, f as ptr) as usize
                         extern fn fclose(f as ptr) as i32
                         extern fn getenv(name as cstr) as cstr
-                        extern fn mantiq_mkdir_p(dir_path as cstr) as i32
                         let wpath as String = sema_iface_path(content)
                         if wpath.len > 0 to usize:
                             var wf as ptr = fopen(wpath.data to cstr, "wb" to cstr)
@@ -1218,7 +1251,7 @@ struct Sema:
                                     mk_sb.append(mkhome)
                                     mk_sb.append("/.cache/nizam" to cstr)
                                     let mk_str as String = mk_sb.to_string()
-                                    let _mk as i32 = mantiq_mkdir_p(mk_str.data to cstr)
+                                    let _mk as i32 = sema_mkdir_p(mk_str.data to cstr)
                                     wf = fopen(wpath.data to cstr, "wb" to cstr)
                             if wf != None to ptr:
                                 let _fw as usize = fwrite(iface_text.data, 1 to usize, iface_text.len, wf)

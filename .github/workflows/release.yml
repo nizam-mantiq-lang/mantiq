@@ -7,8 +7,11 @@
 #   - nizam-<ver>-x86_64.pkg.tar.zst    (pacman -U)
 #
 # Bootstrap chain: the committed seed binary (bootstrap/nizam-linux-x86_64)
-# compiles the tagged source; the fresh build is committed back as the
-# next seed. Self-hosting bootstrap without any external toolchain.
+# compiles the tagged source; generation 1 then compiles the source AGAIN —
+# the packaged binary is built by the compiler it ships (an old-generation
+# seed can fail or miscompile new source constructs). The fresh build is
+# committed back as the next seed. Self-hosting bootstrap without any
+# external toolchain.
 name: release
 on:
   push:
@@ -51,7 +54,7 @@ jobs:
           # GITHUB_PATH applies to later steps; verify with the full path.
           /opt/zig-x86_64-linux-0.14.1/zig version
 
-      - name: Self-host build (seed -> nizam)
+      - name: Self-host build (seed -> gen1 -> nizam)
         run: |
           cd mantiq || exit 10
           cp bootstrap/libtree-sitter-mantiq.so bootstrap/libtree-sitter-mantiq.a . || exit 11
@@ -77,8 +80,32 @@ jobs:
           chmod +x zigshim/zig
           export PATH="$PWD/zigshim:$PATH"
           chmod +x bootstrap/nizam-linux-x86_64
-          ./bootstrap/nizam-linux-x86_64 build src/main.nz -o nizam --lib-dir "$PWD"
+          # TWO generations. The committed seed is up to one release cycle
+          # behind master's sources, and an old-generation builder can
+          # fail on NEW source constructs — observed on the v0.1.0 seed
+          # vs the v0.2.0 source: the §2.2-era cross-file extern+define
+          # merge (sema.nz's extern decl suppressed main.nz's definition,
+          # undefined symbol at link) and version.nz's module-level
+          # aggregate String global reading back as null in the built
+          # binary. gen1 is only trusted as a BUILDER (its own version
+          # stamp may read null); gen2 — compiled by gen1, whose codegen
+          # is the current source's codegen — is the packaged binary,
+          # built by the compiler it ships.
+          ./bootstrap/nizam-linux-x86_64 build src/main.nz -o nizam-gen1 --lib-dir "$PWD"
+          ./nizam-gen1 build probes/canary.nz -o canary-gen1 --lib-dir "$PWD"
+          out1=$(./canary-gen1)
+          echo "$out1"
+          if [ "$out1" != "canary: r1=89 r2=147 v=49 s=hello sb=10" ]; then
+            echo "::error::gen1 canary mismatch: got [$out1]"
+            exit 1
+          fi
+          ./nizam-gen1 build src/main.nz -o nizam --lib-dir "$PWD"
           ./nizam version
+          vout=$(./nizam version)
+          if ! printf '%s' "$vout" | grep -q "v${VER}\$"; then
+            echo "::error::version stamp mismatch: got [$vout] want [...v${VER}]"
+            exit 1
+          fi
           # The link bakes the runner's absolute lib dir as rpath; replace
           # with $ORIGIN-relative paths so the packaged binary finds the
           # parse lib at /usr/lib/mantiq (and in CI, next to itself).
