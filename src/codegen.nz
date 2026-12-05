@@ -4312,10 +4312,12 @@ struct LLVMCodegen:
         if (deref self).no_libc:
             if strcmp(name.data to cstr, "mantiq_malloc" to cstr) == 0 to i32 or strcmp(name.data to cstr, "mantiq_malloc_raw" to cstr) == 0 to i32 or strcmp(name.data to cstr, "mantiq_free" to cstr) == 0 to i32 or strcmp(name.data to cstr, "mantiq_realloc" to cstr) == 0 to i32:
                 return
-        if (deref self).defined_functions.has(name):
-            return
-        set_dict_bool(ref (deref self).defined_functions, name, True)
-
+        // JIT §2 forward refs: the defined_functions registration lives
+        // AFTER the extern-handling block below. Pass 1.5 emits ALL
+        // extern fn nodes before any body; registering here would put
+        // the extern's name in defined_functions and the real
+        // definition's later emission would hit the dedupe return —
+        // define never emitted (undefined reference at link).
         if (deref self).target.is_python_ext() and (deref self).current_struct_name.len == 0 to usize and not node_is_extern(node):
             if name.data != None to ptr[u8] and name.len > 0 to usize:
                 if (deref name.data) != 95 to u8 and strcmp(name.data to cstr, "main" to cstr) != 0 and strcmp(name.data to cstr, "__init__" to cstr) != 0:
@@ -4432,6 +4434,12 @@ struct LLVMCodegen:
             append_cstr(ref (deref self).type_out, ")\n")
             (deref self).current_struct_name = saved_struct_name
             return
+        // JIT §2 forward refs: registered here (after the extern block
+        // returned) so extern nodes never claim the name — see the
+        // comment at the top of this function.
+        if (deref self).defined_functions.has(name):
+            return
+        set_dict_bool(ref (deref self).defined_functions, name, True)
         self.clear_statement_temps()
         var is_main as bool = strcmp(name.data to cstr, "main" to cstr) == 0
         if is_main and strcmp(ret_type.data to cstr, "void" to cstr) == 0:

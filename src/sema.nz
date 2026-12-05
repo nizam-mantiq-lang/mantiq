@@ -1324,7 +1324,37 @@ struct Sema:
                         (deref self).link_targets.append(String.make("dl" to cstr))
             else:
                 if (deref (deref self).current_scope).symbols.has(name):
-                    if sema_repl_mode and (deref (deref self).current_scope).parent == None to ptr[Scope]:
+                    // Prototype pattern (JIT §2 forward refs): an extern
+                    // fn declaration followed by the real definition of
+                    // the same name — the extern was a forward
+                    // declaration, not a separate symbol. Merge: the
+                    // definition's node replaces the extern's on the
+                    // symbol; no versioning (REPL) and no E0102. Call
+                    // sites compiled against the extern bind through the
+                    // .so chain to the now-defined body. The version
+                    // registry anchors at the EXTERN's row (the earliest
+                    // point the name was usable), so references written
+                    // between the extern and the definition resolve to
+                    // this version. Further definitions of the same name
+                    // still version/error as before.
+                    let ex_sym as ptr[Symbol] = (deref (deref self).current_scope).symbols[name]
+                    let ex_node as ptr[Node] = (deref ex_sym).decl_node
+                    if ex_node != None to ptr[Node] and node_is_extern(ex_node):
+                        (deref ex_sym).decl_node = node
+                        if sema_repl_mode and (deref (deref self).current_scope).parent == None to ptr[Scope]:
+                            if not (deref self).repl_versions.has(name):
+                                let pr_row as i64 = node_span(ex_node).start_row to i64
+                                let pr_buf as ptr[u8] = make[u8](32 to usize) to ptr[u8]
+                                extern fn snprintf(
+                                    str as ptr[u8],
+                                    size as usize,
+                                    format as cstr,
+                                    ...,
+                                ) as i32
+                                let pr_n as i32 = snprintf(pr_buf, 31 to usize, "%lld" to cstr, pr_row)
+                                deref ((pr_buf to usize + pr_n) to ptr[u8]) = 0 to u8
+                                (deref self).repl_versions[name] = String.make(pr_buf to cstr)
+                    elif sema_repl_mode and (deref (deref self).current_scope).parent == None to ptr[Scope]:
                         // JIT J2: REPL fn redefinition — same versioned
                         // symbol scheme as VarDecl (see the comment there).
                         let f_rows as String = (deref self).repl_versions[name]

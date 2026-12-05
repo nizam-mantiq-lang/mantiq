@@ -184,9 +184,26 @@ Documented in `docs/jit-design.md` (self-JIT addendum). In order:
   byte-exact vs the define ABI; cross-snippet calls, methods, mutable
   globals, hot reload, resume, and JITERR-retry all correct. Remaining
   linear cost: the parse+sema walk (the forward-refs item below).
-- [ ] **Forward refs across snippets** fail at sema (E0101) — modules
-  must load leaves-first. Fix = lazy cross-module resolution (defer
-  undefined-symbol binding to load time instead of sema rejection).
+- [x] **Forward refs across snippets** (DONE 2026-12-04, prototype
+  pattern): a fn body can now reference a fn defined in a LATER
+  snippet by forward-declaring it — `extern fn on_event(e as i64) as
+  i64` — and defining it later. sema's declare_pass merges an extern
+  declaration + a matching definition of the same name into one symbol
+  (the definition's node replaces the extern's; no versioning, no
+  E0102); the version registry anchors at the extern's row so
+  references written between the extern and the definition resolve to
+  this version, and later redefinitions still version normally. Two
+  codegen enablers: (a) `emit_fun_decl` registers `defined_functions`
+  only AFTER the extern-handling block — previously Pass 1.5's extern
+  emission claimed the name in `defined_functions`, suppressing the
+  real definition's define (undefined reference at link); (b) the
+  redundant extern declare + define coexist legally and the declare
+  filter drops the declare when a define exists. Verified: file mode
+  `extern`+definition → `h=6`; REPL: handler defined two snippets
+  before its callee compiles and executes (`A h3=6`), and a later
+  redefinition keeps old-row code on v0 while new-row code binds
+  `.r1` (`B h3=6 direct=30`). Bare un-declared forward refs still
+  E0101 — statically typed, the signature must come from somewhere.
 - [ ] **Struct-layout changes = hot restart** (by-value aggregate ABI).
   Detect and emit a clear "restart required" message rather than
   silently mixing layouts.

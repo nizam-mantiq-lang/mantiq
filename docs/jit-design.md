@@ -271,8 +271,11 @@ Measured (cand gate-approved build, warm):
 
 Known gaps for Flutter-style UI hot reload (the target use case):
 
-- Forward refs across snippets fail at sema (E0101) — modules must be
-  loaded leaves-first, or lazy cross-module resolution is needed.
+- Forward refs across snippets: RESOLVED via the prototype pattern —
+  declare `extern fn f(...) as T`, define in a later snippet; sema
+  merges the extern + definition into one symbol, call sites bind
+  through the .so chain (see TODO.md §2). Bare un-declared forward
+  refs still E0101 (statically typed — the signature must be declared).
 - Parse+sema of the accumulated session source still runs per snippet
   (~linear in session size); only CODE emission is now incremental (see
   the per-module `.so` note below). UI-framework scale wants lazy
