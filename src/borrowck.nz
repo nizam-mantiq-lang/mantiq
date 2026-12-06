@@ -7,7 +7,7 @@ from std.string import String, StringBuilder
 from cfg import CFGAnalyzer, ControlFlowGraph, Point
 from error import Diagnostic, DiagnosticEngine
 from sema import Sema, make_symbol
-from symbols import Node, NodeType, Scope, Span, Symbol, SymbolKind, TypeAnnotation, node_body, node_cond, node_declarations, node_else_branch, node_file_path, node_inferred_type, node_kind, node_left, node_lifetime_params, node_name, node_op, node_params, node_return_type_annot, node_right, node_span, node_then_branch, set_node_auto_drops, set_node_inferred_type
+from symbols import Node, NodeType, Scope, Span, Symbol, SymbolKind, TypeAnnotation, node_body, node_cond, node_declarations, node_else_branch, node_file_path, node_inferred_type, node_kind, node_left, node_lifetime_params, node_name, node_op, node_params, node_return_type_annot, node_right, node_span, node_then_branch, node_type_annots, set_node_auto_drops, set_node_inferred_type
 from types import Type, TypeKind, is_copy_type
 
 
@@ -897,14 +897,55 @@ struct BorrowChecker:
             while a_idx < arg_count:
                 let arg as ptr[Node] = (deref args)[a_idx]
                 if node_kind(arg) == NodeType.Identifier:
-                    // Byval argument passing of a non-Copy value is a
-                    // move (instance #1/#2 / corpus probe p5: the
-                    // parameter is a shallow copy sharing the argument's
-                    // buffers; if the source stays owned, both drop
-                    // glue fire — double free). move_identifier checks
-                    // use-after-move first and skips Copy types, so
-                    // this only marks genuine transfers.
-                    self.move_identifier(arg)
+                    self.check_identifier_use(arg)
+                    // Narrow alias-return rule (instances #1/#2, corpus
+                    // probe p5): a user function may RETURN one of its
+                    // byval parameters — the parameter is a shallow copy
+                    // sharing the argument's buffers, so the caller's
+                    // binding for the result aliases the argument, and
+                    // both bindings' scope-exit drops free the same
+                    // storage. When the callee is a resolvable FunDecl
+                    // whose return annotation names the same type as the
+                    // argument's declared type, and the name is not a
+                    // base (bitwise-copyable) type, conservatively mark
+                    // the argument MOVED: its scope drop is suppressed
+                    // (the result's drop owns the shared storage) and
+                    // later uses are use-after-move errors.
+                    // Annotation-based: node_inferred_type is not
+                    // populated at borrowck time, and resolved_type for
+                    // locals is unreliable here (String resolves as a
+                    // copy kind), so the DECIDING comparison is between
+                    // the callee's return annotation and the argument's
+                    // declared annotation.
+                    var arg_is_alias_ret as bool = False
+                    let callee as ptr[Node] = node_left(node)
+                    if callee != None to ptr[Node] and node_kind(callee) == NodeType.Identifier and (deref self).sema != None to ptr[Sema]:
+                        let cname as String = node_name(callee)
+                        let fsym as ptr[Symbol] = (deref (deref self).sema).lookup_symbol(String.make(cname.data to cstr))
+                        if fsym != None to ptr[Symbol]:
+                            let decl as ptr[Node] = (deref fsym).decl_node
+                            if decl != None to ptr[Node] and node_kind(decl) == NodeType.FunDecl:
+                                let ret_annot as ptr[TypeAnnotation] = node_return_type_annot(decl)
+                                if ret_annot != None to ptr[TypeAnnotation] and (deref ret_annot).name.data != None to ptr[u8]:
+                                    let r_name as cstr = (deref ret_annot).name.data to cstr
+                                    // Only aggregate/drop-type returns
+                                    // participate; base types are bitwise
+                                    // copies and cannot alias.
+                                    if strcmp(r_name, "i8" to cstr) != 0 and strcmp(r_name, "u8" to cstr) != 0 and strcmp(r_name, "i16" to cstr) != 0 and strcmp(r_name, "u16" to cstr) != 0 and strcmp(r_name, "i32" to cstr) != 0 and strcmp(r_name, "u32" to cstr) != 0 and strcmp(r_name, "i64" to cstr) != 0 and strcmp(r_name, "u64" to cstr) != 0 and strcmp(r_name, "usize" to cstr) != 0 and strcmp(r_name, "isize" to cstr) != 0 and strcmp(r_name, "f32" to cstr) != 0 and strcmp(r_name, "float" to cstr) != 0 and strcmp(r_name, "f64" to cstr) != 0 and strcmp(r_name, "double" to cstr) != 0 and strcmp(r_name, "bool" to cstr) != 0 and strcmp(r_name, "char" to cstr) != 0 and strcmp(r_name, "void" to cstr) != 0 and strcmp(r_name, "ptr" to cstr) != 0 and strcmp(r_name, "cstr" to cstr) != 0:
+                                        let asym as ptr[Symbol] = (deref (deref self).sema).lookup_symbol(node_name(arg))
+                                        if asym != None to ptr[Symbol]:
+                                            let a_decl as ptr[Node] = (deref asym).decl_node
+                                            if a_decl != None to ptr[Node] and node_kind(a_decl) == NodeType.VarDecl:
+                                                let ann_list as ptr[List[Option[ptr[TypeAnnotation]]]] = node_type_annots(a_decl)
+                                                if ann_list != None to ptr[List[Option[ptr[TypeAnnotation]]]] and (deref ann_list).length() > 0 to i64:
+                                                    let opt_ann as Option[ptr[TypeAnnotation]] = (deref ann_list)[0]
+                                                    if option_has_value((ref opt_ann) to ptr[u8]):
+                                                        let ta as ptr[TypeAnnotation] = option_value((ref opt_ann) to ptr[u8]) to ptr[TypeAnnotation]
+                                                        if ta != None to ptr[TypeAnnotation] and (deref ta).name.data != None to ptr[u8]:
+                                                            if strcmp((deref ta).name.data to cstr, r_name) == 0:
+                                                                arg_is_alias_ret = True
+                    if arg_is_alias_ret:
+                        self.move_identifier(arg)
                 elif node_kind(arg) == NodeType.UnaryExpr:
                     let uop as String = node_op(arg)
                     if uop.data != None to ptr[u8] and (strcmp(uop.data to cstr, "ref" to cstr) == 0 or strcmp(uop.data to cstr, "ref mut" to cstr) == 0):
