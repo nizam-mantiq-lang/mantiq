@@ -36,9 +36,11 @@ jobs:
         run: |
           # src/version.nz is the single version constant (main.nz prints
           # it). Release builds carry the tag version; dev builds keep
-          # the committed 0.1.0.
+          # the committed constant. Same for the nfpm package version
+          # (deb/rpm/arch names embed it).
           sed -i "s/^public let NIZAM_VERSION as String = \".*\"/public let NIZAM_VERSION as String = \"${VER}\"/" mantiq/src/version.nz
-          grep NIZAM_VERSION mantiq/src/version.nz
+          sed -i "s/^version: \".*\"/version: \"${VER}\"/" mantiq/packaging/nfpm.yaml
+          grep NIZAM_VERSION mantiq/src/version.nz && grep "^version:" mantiq/packaging/nfpm.yaml
 
       - name: Install patchelf
         run: |
@@ -58,6 +60,12 @@ jobs:
         run: |
           cd mantiq || exit 10
           cp bootstrap/libtree-sitter-mantiq.so bootstrap/libtree-sitter-mantiq.a . || exit 11
+          # Guard (bit us twice — v0.1.0 CI and v0.2.0 CI): a .so without
+          # a SONAME makes zig's lld bake the ABSOLUTE link-time path into
+          # DT_NEEDED, which RUNPATH cannot redirect — the packaged binary
+          # then demands /home/runner/... at runtime. Idempotent when the
+          # committed .so already carries the SONAME.
+          patchelf --set-soname libtree-sitter-mantiq.so libtree-sitter-mantiq.so
           # tree_sitter/api.h lives in vendor/ (for tree_sitter_helper.c
           # compiled at link time and by stage.sh).
           export CPATH="$PWD/vendor:$PWD:$CPATH"
@@ -104,6 +112,14 @@ jobs:
           vout=$(./nizam version)
           if ! printf '%s' "$vout" | grep -q "v${VER}\$"; then
             echo "::error::version stamp mismatch: got [$vout] want [...v${VER}]"
+            exit 1
+          fi
+          # The parse-lib NEEDED must be bare (resolved via RUNPATH). An
+          # absolute NEEDED path means the .so lost its SONAME and lld
+          # baked the link-time dir in — packaging/seed-update breaks.
+          if readelf -d nizam | grep 'NEEDED.*libtree-sitter-mantiq' | grep -q '/'; then
+            echo "::error::absolute DT_NEEDED on libtree-sitter-mantiq (missing SONAME?)"
+            readelf -d nizam | grep NEEDED
             exit 1
           fi
           # The link bakes the runner's absolute lib dir as rpath; replace
@@ -214,7 +230,7 @@ jobs:
           mkdir -p stage
           tar xzf artifacts/nizam-*-linux-x86_64.tar.gz -C stage
           chmod +x stage/usr/bin/nizam
-          ./stage/usr/bin/nizam version
+          ./stage/usr/bin/nizam version || { echo "--- loader diagnostics:"; ldd stage/usr/bin/nizam; exit 1; }
 
       - name: Commit next seed
         run: |

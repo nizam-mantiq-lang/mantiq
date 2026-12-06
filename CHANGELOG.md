@@ -70,6 +70,20 @@ compiles the NEW code.
 - `nizam version` is stamped from the single constant `src/version.nz`;
   release builds carry the tag version, dev builds read the constant —
   no stale baked-in version string anymore.
+- **Two-generation self-host bootstrap**: the committed seed may be a
+  release cycle behind, so the workflow builds seed → gen1 → gen2; the
+  packaged binary is gen2, built by the compiler it ships, gated by a
+  gen1 native canary and an explicit `v<version>` stamp check. gen2 is
+  committed back as the next seed.
+- **SONAME regression fix**: `bootstrap/libtree-sitter-mantiq.so` was
+  regenerated without its SONAME (`libtree-sitter-mantiq.so`), which
+  makes zig's lld bake the absolute link-time path into `DT_NEEDED` —
+  the packaged binary then fails to load off-host (RUNPATH cannot
+  redirect an absolute NEEDED). The rebuilt `.so` carries the SONAME,
+  the workflow re-asserts it idempotently, and a build step fails
+  loudly if the final NEEDED is absolute.
+- deb/rpm/arch package versions are stamped from the tag (nfpm.yaml's
+  version was hardcoded, so v0.2.0's packages shipped as 0.1.0).
 - apt repo `Release` file no longer lists a self-referencing entry.
 
 ## [0.1.0] — 2026-12-03
