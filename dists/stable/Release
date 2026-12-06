@@ -5,16 +5,16 @@ Codename: stable
 Architectures: amd64
 Components: main
 Description: Nizam compiler apt repository (unsigned)
-Date: Sat, 05 Dec 2026 23:40:51 +0000
+Date: Sun, 06 Dec 2026 00:24:42 +0000
 MD5Sum:
- 3d112ebbea0ffcbf79d9c99a27cffb1e              625 main/binary-amd64/Packages
- 39087b40805e25e4c9d975a867894744              457 main/binary-amd64/Packages.gz
+ a6d590a2a037b04ecd2d960dd0758b6b              625 main/binary-amd64/Packages
+ e345432a0d44abf06da82e3c082ed38a              454 main/binary-amd64/Packages.gz
 SHA1:
- 7790eea71264abcf985efd17e96da74507e543e2              625 main/binary-amd64/Packages
- 7b2ecc6d8addbd82e9ba8107b5360b2f0bad147c              457 main/binary-amd64/Packages.gz
+ 3996b0371a2e43e294a06fb9585ac5a659b4fba4              625 main/binary-amd64/Packages
+ f2139799d29277ee1f986d4eecce3c47daaf3ff9              454 main/binary-amd64/Packages.gz
 SHA256:
- c6b804383476b62c1d59a7e58aed12fcc11fdff5ed1402e981b899a14ae7bd0d              625 main/binary-amd64/Packages
- d2d588154edb29bc66fa628d9a31192723d2e7584e4b3d22a1473b878c9ab0a4              457 main/binary-amd64/Packages.gz
+ b6a3764ac58e88e9ecf9b23f3c2089f2e6a0ad9b6f79ff27ef7c761db79fe678              625 main/binary-amd64/Packages
+ 087dabb1e2b89e632e2e56686288107eac23f98db061bc0f63d527a5354224d1              454 main/binary-amd64/Packages.gz
 SHA512:
- dfab278ddc6ab3e09f6b6acd588add0476bad86a9e85af3b5522989c0d3355cb8240e8b56ae30262e76a9756c251e27ea1f3a00835938fb42a52c2eaf6e23235              625 main/binary-amd64/Packages
- 85d6cddb0f231e63d8bfa6560367e272c6a505cb77461419d6d6342370207b9e623e4f3d423409f6a5bbd8ffce8266c504b63ce7a731df16e0290e88e5d2760b              457 main/binary-amd64/Packages.gz
+ cb9cd02f4282fefcc5c17918c1c92a6753b18ae85b0ac4f28bf0d82681d05301a2c0fb53545806a7b16ef5d9c5a207b73a66776387673aa83809addb880473e7              625 main/binary-amd64/Packages
+ 29410e2559207b21ac7d263a9fa212b6b69a55ba8754fe2f822e181e1ba862d98a6c58dd80ee3dfc1d16f1dcc115b4069106a62e3056ea5ccc2122eae7697462              454 main/binary-amd64/Packages.gz
