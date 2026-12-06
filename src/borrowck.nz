@@ -897,7 +897,14 @@ struct BorrowChecker:
             while a_idx < arg_count:
                 let arg as ptr[Node] = (deref args)[a_idx]
                 if node_kind(arg) == NodeType.Identifier:
-                    self.check_identifier_use(arg)
+                    // Byval argument passing of a non-Copy value is a
+                    // move (instance #1/#2 / corpus probe p5: the
+                    // parameter is a shallow copy sharing the argument's
+                    // buffers; if the source stays owned, both drop
+                    // glue fire — double free). move_identifier checks
+                    // use-after-move first and skips Copy types, so
+                    // this only marks genuine transfers.
+                    self.move_identifier(arg)
                 elif node_kind(arg) == NodeType.UnaryExpr:
                     let uop as String = node_op(arg)
                     if uop.data != None to ptr[u8] and (strcmp(uop.data to cstr, "ref" to cstr) == 0 or strcmp(uop.data to cstr, "ref mut" to cstr) == 0):

@@ -5118,8 +5118,20 @@ struct LLVMCodegen:
                     let vd_emitted as String = (deref self).expr_types[init_node to usize]
                     if vd_emitted.len > 0 to usize:
                         val_type = vd_emitted
-            if node_kind(init_node) == NodeType.StringLiteral and (deref var_type.data) == 123 to u8:
-                let str_ptr as ptr[String] = node_str_val_ptr(init_node)
+            // A `"lit" to cstr` cast in a String-typed init reaches the
+            // wrap path below as a bare ptr (the cast emits the rodata
+            // pointer directly), and the binding's drop glue would free
+            // .rodata (instance #4 / corpus probe p4: `free(): invalid
+            // pointer`). Unwrap the cast so the owned-copy path below
+            // applies to the literal itself.
+            var str_init_node as ptr[Node] = init_node
+            if node_kind(init_node) == NodeType.CastExpr:
+                let cast_op as String = node_op(init_node)
+                let cast_in as ptr[Node] = node_left(init_node)
+                if cast_op.data != None to ptr[u8] and strcmp(cast_op.data to cstr, "cstr" to cstr) == 0 and cast_in != None to ptr[Node] and node_kind(cast_in) == NodeType.StringLiteral:
+                    str_init_node = cast_in
+            if node_kind(str_init_node) == NodeType.StringLiteral and (deref var_type.data) == 123 to u8:
+                let str_ptr as ptr[String] = node_str_val_ptr(str_init_node)
                 var raw_len as i64 = 0 to i64
                 if (str_ptr to ptr[u8]) != (None to ptr[u8]):
                     raw_len = (deref str_ptr).len to i64

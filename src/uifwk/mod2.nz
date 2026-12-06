@@ -1,0 +1,599 @@
+fn uifwk2_fn0(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn1(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn2(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn3(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn4(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn5(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn6(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn7(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn8(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn9(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn10(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn11(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn12(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn13(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn14(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn15(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn16(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn17(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn18(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn19(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn20(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn21(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn22(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn23(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn24(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn25(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn26(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn27(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn28(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn29(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn30(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn31(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn32(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn33(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn34(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn35(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn36(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn37(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn38(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn39(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn40(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn41(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn42(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn43(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn44(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn45(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn46(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn47(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn48(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn49(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn50(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn51(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn52(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn53(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn54(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn55(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn56(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn57(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn58(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn59(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn60(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn61(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn62(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn63(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn64(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn65(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn66(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn67(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn68(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn69(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn70(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn71(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn72(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn73(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn74(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn75(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn76(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn77(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn78(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn79(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn80(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn81(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn82(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn83(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn84(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn85(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn86(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn87(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn88(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn89(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn90(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn91(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn92(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn93(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn94(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn95(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn96(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn97(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn98(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn99(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn100(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn101(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn102(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn103(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn104(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn105(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn106(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn107(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn108(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn109(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn110(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn111(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn112(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn113(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn114(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn115(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn116(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn117(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn118(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn119(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn120(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn121(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn122(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn123(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn124(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn125(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn126(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn127(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn128(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn129(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn130(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn131(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn132(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn133(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn134(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn135(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn136(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn137(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn138(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn139(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn140(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn141(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn142(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn143(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn144(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn145(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn146(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn147(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn148(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn149(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn150(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn151(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn152(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn153(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn154(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn155(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn156(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn157(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn158(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn159(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn160(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn161(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn162(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn163(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn164(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn165(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn166(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn167(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn168(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn169(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn170(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn171(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn172(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn173(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn174(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn175(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn176(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn177(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn178(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn179(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn180(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn181(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn182(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn183(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn184(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn185(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn186(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn187(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn188(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn189(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn190(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn191(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn192(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn193(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn194(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn195(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn196(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn197(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn198(v as i64) as i64:
+    return v * 2 + 1
+
+fn uifwk2_fn199(v as i64) as i64:
+    return v * 2 + 1

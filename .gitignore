@@ -32,6 +32,9 @@ __pycache__/
 
 # Research documentation
 research/
+!research/
+research/*
+!research/paper-idea.md
 
 # Build distributions
 dist/
