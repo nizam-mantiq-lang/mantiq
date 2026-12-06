@@ -295,14 +295,19 @@ Documented in `docs/jit-design.md` (self-JIT addendum). In order:
   no `-D` define mechanism needed. Verified: `nizam version` →
   `v0.1.0`, banner → `v0.1.0`, stamp sed → `v9.9.9-test`.
 
-## 3a. Release workflow status (v0.1.0 GREEN, 2026-12-03)
+## 3a. Release workflow status (v0.2.0 GREEN, 2026-12-06)
 
-- [x] **First packaged release**: run 47002243959, all 4 jobs green.
-  Assets: tar.gz / deb / rpm / pkg.tar.zst.
-- [x] **Packaging bugs fixed along the way** (each found via CI):
+- [x] **v0.2.0 released**: run 47587438429, all 4 jobs green; seed
+  advanced to the gen2 build (`bootstrap: seed from v0.2.0`), so the
+  next release bootstraps from a current-generation seed.
+  Packaging bugs fixed along the way (each found via CI):
   - checkout `path: mantiq` (steps `cd` into it)
   - SONAME on `libtree-sitter-mantiq.so` — without it zig cc bakes the
-    absolute link-time path into NEEDED; RUNPATH can't redirect
+    absolute link-time path into NEEDED; RUNPATH can't redirect.
+    **Regressed in 4eab145** (the regenerated .so lost the SONAME) and
+    re-fixed for v0.2.0; the workflow now re-asserts the SONAME
+    idempotently AND hard-fails if the final binary's NEEDED is
+    absolute
   - zig shim: native `zig cc` defaults to `-mcpu=native` (AVX2 SIGILL
     on older hosts) — link now cross-targets
     `x86_64-linux-gnu.2.17` (baseline CPU, glibc 2.17)
@@ -311,6 +316,21 @@ Documented in `docs/jit-design.md` (self-JIT addendum). In order:
     all → link with `zig cc` (zig 0.14.1 fetched directly;
     mlugg/setup-zig 404s)
   - `patchelf --set-rpath '$ORIGIN:$ORIGIN/../lib/mantiq'` after build
+  - old-seed bootstrap fragility: the committed seed may be a release
+    cycle behind master's sources (v0.1.0 seed vs v0.2.0 source hit
+    the §2.2 cross-file extern merge and the version.nz aggregate
+    String global) — the workflow now builds TWO generations
+    (seed → gen1 → gen2), gates gen1 with a native canary, packages
+    gen2 (built by the compiler it ships) with a version-stamp check,
+    and commits gen2 back as the next seed
+  - nfpm version hardcoded → stamped from the tag in CI
+- [ ] **Stale v0.2.0 release assets**: the failed first run attached
+  mis-stamped 0.1.0-named packages to the v0.2.0 GitHub Release
+  (nizam_0.1.0_amd64.deb, nizam-0.1.0-1.x86_64.rpm,
+  nizam-0.1.0-1-x86_64.pkg.tar.zst). Deleting release assets needs an
+  authenticated `gh api -X DELETE repos/.../releases/assets/<id>` —
+  manual cleanup (the apt repo is clean; only the GitHub Release page
+  shows them).
 - [ ] **AUR push** (one-time, manual): PKGBUILD ready in
   `packaging/aur/PKGBUILD` — needs an AUR account; commands in the
   file header.
