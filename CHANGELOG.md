@@ -6,6 +6,26 @@ are tagged (`v*`) and built by the release workflow (tag stamps
 `src/version.nz`, builds the toolchain, packages deb/rpm/archlinux, and
 publishes the GitHub Release + apt repo).
 
+## [Unreleased]
+
+### Added — JIT / REPL
+
+- Symbol-level signature cache for REPL module loads: `modsig_<hash>.sig`
+  synthesizes extern `FunDecl` nodes from serialized signatures, skipping
+  tree-sitter+lowering for fn decls on cache hits (80-fn module: 1.41s →
+  1.30s vs the interface-stub path).
+
+### Fixed
+
+- String literals in list literals (`["a", "b"]`) and `List[String]`
+  `append` arguments now materialize owned `String` structs (clone +
+  insertvalue) instead of storing the raw rodata cstr pointer — previously
+  invalid IR (`store { ptr, i64, i64 } <cstr>`) and would-have-aborted
+  drop glue.
+- REPL interface-stub generation: decl slices respect end-exclusive spans
+  (structs no longer absorb the next fn's header) and struct-name
+  validation compares contents, not data pointers.
+
 ## [0.2.0] — 2026-12-06
 
 First release with a persistent JIT/REPL story: snippets compile as their

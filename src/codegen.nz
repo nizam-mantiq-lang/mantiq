@@ -9248,7 +9248,11 @@ struct LLVMCodegen:
                                                     elem_s = 8 to i64
                                         else:
                                             elem_s = type_size(elem_type)
-                                    let elem_val as ptr[u8] = self.emit_expr(elem_node)
+                                    var elem_val as ptr[u8] = self.emit_expr(elem_node)
+                                    if elem_node != None to ptr[Node] and node_kind(elem_node) == NodeType.StringLiteral and (strcmp(elem_t.data to cstr, "{ ptr, i64, i64 }" to cstr) == 0 or strcmp(elem_t.data to cstr, "{ ptr, i32, i32 }" to cstr) == 0):
+                                        // same rodata-cstr -> owned-String
+                                        // conversion as coerce_list_item
+                                        elem_val = self.emit_string_owned_literal(elem_node, elem_val, elem_t)
                                     self.consume_temp(elem_val)
                                     let ep as ptr[u8] = self.fresh_temp()
                                     append_cstr(ref (deref self).main_out, "  ")
@@ -15226,6 +15230,68 @@ struct LLVMCodegen:
     // raw value with elem_type would be invalid IR. Int<->int: sext or
     // trunc; int->float: sitofp; float->int: fptosi; float<->float:
     // fpext or fptrunc; anything else (ptr/struct): unchanged.
+    // Materialize an OWNED String struct from a string literal's cstr
+    // register: clone the bytes (a .rodata pointer would abort under
+    // __nizam_drop_String) and build { data, len, len }. Same shape as
+    // the VarDecl string-literal init path.
+    public fn emit_string_owned_literal(self as ptr[LLVMCodegen], lit as ptr[Node], val_reg as ptr[u8], str_ty as String) as ptr[u8]:
+        let str_ptr as ptr[String] = node_str_val_ptr(lit)
+        var raw_len as i64 = 0 to i64
+        if (str_ptr to ptr[u8]) != (None to ptr[u8]):
+            raw_len = (deref str_ptr).len to i64
+            let s_data as ptr[u8] = (deref str_ptr).data
+            if (s_data to ptr[u8]) != (None to ptr[u8]) and raw_len >= 2 to i64 and (deref s_data) == 34 to u8:
+                raw_len = raw_len - 2 to i64
+            elif (s_data to ptr[u8]) != (None to ptr[u8]) and raw_len == 3 to i64 and (deref s_data) == 39 to u8:
+                raw_len = 1 to i64
+        var data_reg as ptr[u8] = val_reg
+        if raw_len > 0 to i64:
+            let nb_reg as ptr[u8] = self.fresh_temp()
+            append_cstr(ref (deref self).main_out, "  ")
+            append_cstr(ref (deref self).main_out, nb_reg to cstr)
+            append_cstr(ref (deref self).main_out, " = call ptr @__nizam_str_clone(ptr ")
+            append_cstr(ref (deref self).main_out, val_reg to cstr)
+            append_cstr(ref (deref self).main_out, ", i64 ")
+            append_i64(ref (deref self).main_out, raw_len)
+            append_cstr(ref (deref self).main_out, ")\n")
+            data_reg = nb_reg
+        else:
+            data_reg = "null" to ptr[u8]
+        let sz_t as cstr = if (deref self).target.pointer_size == 4 to usize: "i32" to cstr else: "i64" to cstr
+        let ins0 as ptr[u8] = self.fresh_temp()
+        append_cstr(ref (deref self).main_out, "  ")
+        append_cstr(ref (deref self).main_out, ins0 to cstr)
+        append_cstr(ref (deref self).main_out, " = insertvalue ")
+        append_str(ref (deref self).main_out, str_ty)
+        append_cstr(ref (deref self).main_out, " undef, ptr ")
+        append_cstr(ref (deref self).main_out, data_reg to cstr)
+        append_cstr(ref (deref self).main_out, ", 0\n")
+        let ins1 as ptr[u8] = self.fresh_temp()
+        append_cstr(ref (deref self).main_out, "  ")
+        append_cstr(ref (deref self).main_out, ins1 to cstr)
+        append_cstr(ref (deref self).main_out, " = insertvalue ")
+        append_str(ref (deref self).main_out, str_ty)
+        append_cstr(ref (deref self).main_out, " ")
+        append_cstr(ref (deref self).main_out, ins0 to cstr)
+        append_cstr(ref (deref self).main_out, ", ")
+        append_cstr(ref (deref self).main_out, sz_t)
+        append_cstr(ref (deref self).main_out, " ")
+        append_i64(ref (deref self).main_out, raw_len)
+        append_cstr(ref (deref self).main_out, ", 1\n")
+        let ins2 as ptr[u8] = self.fresh_temp()
+        append_cstr(ref (deref self).main_out, "  ")
+        append_cstr(ref (deref self).main_out, ins2 to cstr)
+        append_cstr(ref (deref self).main_out, " = insertvalue ")
+        append_str(ref (deref self).main_out, str_ty)
+        append_cstr(ref (deref self).main_out, " ")
+        append_cstr(ref (deref self).main_out, ins1 to cstr)
+        append_cstr(ref (deref self).main_out, ", ")
+        append_cstr(ref (deref self).main_out, sz_t)
+        append_cstr(ref (deref self).main_out, " ")
+        append_i64(ref (deref self).main_out, raw_len)
+        append_cstr(ref (deref self).main_out, ", 2\n")
+        return ins2
+
     public fn coerce_list_item(
         self as ptr[LLVMCodegen],
         it_node as ptr[Node],
@@ -15234,6 +15300,11 @@ struct LLVMCodegen:
     ) as ptr[u8]:
         if it_node == None to ptr[Node]:
             return elem_val
+        if node_kind(it_node) == NodeType.StringLiteral and (strcmp(elem_type.data to cstr, "{ ptr, i64, i64 }" to cstr) == 0 or strcmp(elem_type.data to cstr, "{ ptr, i32, i32 }" to cstr) == 0):
+            // string literal element in a String slot: the emitted reg is
+            // a rodata cstr, not a String struct — materialize an owned
+            // String (drop glue would otherwise free rodata).
+            return self.emit_string_owned_literal(it_node, elem_val, elem_type)
         let it_t as ptr[Type] = node_inferred_type(it_node)
         if it_t == None to ptr[Type]:
             return elem_val
