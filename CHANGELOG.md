@@ -26,6 +26,10 @@ publishes the GitHub Release + apt repo).
   list-comprehension string yields, and struct-literal String fields now
   use the same owned-String conversion (dict-literal double-wrap and
   raw-cstr value stores produced invalid IR).
+- Member-access field types now resolve from the struct declaration
+  (`__ft_<struct>.<field>`) before the heuristic name table — user-defined
+  fields no longer default to String (invalid IR on `print(p.n)` and any
+  non-coordinate field read).
 - REPL interface-stub generation: decl slices respect end-exclusive spans
   (structs no longer absorb the next fn's header) and struct-name
   validation compares contents, not data pointers.

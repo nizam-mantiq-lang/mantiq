@@ -526,57 +526,6 @@ fn set_dict_drops(dict_ptr as ptr[Dict[usize, List[String]]], addr as usize, dro
     (deref dict_ptr)[addr] = drops
 
 
-fn get_struct_field_type(s_cstr as cstr, f_cstr as cstr) as String:
-    if s_cstr != None to cstr and strcmp(s_cstr, "Allocator" to cstr) == 0:
-        if strcmp(f_cstr, "ptr_alloc" to cstr) == 0 or strcmp(f_cstr, "ptr_resize" to cstr) == 0 or strcmp(f_cstr, "ptr_free" to cstr) == 0:
-            return String.make("{ ptr, ptr }" to cstr)
-        elif strcmp(f_cstr, "context" to cstr) == 0:
-            return String.make("ptr" to cstr)
-    if strcmp(s_cstr, "PerfPhase" to cstr) == 0:
-        if strcmp(f_cstr, "name" to cstr) == 0:
-            return String.make("ptr" to cstr)
-        elif strcmp(f_cstr, "time_ns" to cstr) == 0 or strcmp(f_cstr, "rss_start" to cstr) == 0 or strcmp(f_cstr, "rss_end" to cstr) == 0:
-            return String.make("i64" to cstr)
-    elif strcmp(s_cstr, "PerfState" to cstr) == 0:
-        if strcmp(f_cstr, "phase_buf" to cstr) == 0:
-            return String.make("ptr" to cstr)
-        elif strcmp(f_cstr, "phase_count" to cstr) == 0 or strcmp(f_cstr, "wall_start" to cstr) == 0 or strcmp(f_cstr, "rss_start" to cstr) == 0 or strcmp(f_cstr, "allocs_start" to cstr) == 0 or strcmp(f_cstr, "bytes_start" to cstr) == 0 or strcmp(f_cstr, "frees_start" to cstr) == 0:
-            return String.make("i64" to cstr)
-        elif strcmp(f_cstr, "enabled" to cstr) == 0:
-            return String.make("i8" to cstr)
-    if s_cstr != None to cstr and strcmp(s_cstr, "LLVMCodegen" to cstr) == 0 and strcmp(f_cstr, "target" to cstr) == 0:
-        return String.make("%Target" to cstr)
-    extern fn nizam_get_target_ptr_size() as i32
-    let is_32 as bool = nizam_get_target_ptr_size() == 4 to i32
-    if strcmp(f_cstr, "name" to cstr) == 0 or strcmp(f_cstr, "op" to cstr) == 0 or strcmp(f_cstr, "target" to cstr) == 0 or strcmp(f_cstr, "str_val" to cstr) == 0 or strcmp(f_cstr, "source_code" to cstr) == 0 or strcmp(f_cstr, "file_path" to cstr) == 0 or strcmp(f_cstr, "current_file" to cstr) == 0 or strcmp(f_cstr, "message" to cstr) == 0 or strcmp(f_cstr, "explanation" to cstr) == 0 or strcmp(f_cstr, "replacement" to cstr) == 0 or strcmp(f_cstr, "hint" to cstr) == 0 or strcmp(f_cstr, "note" to cstr) == 0 or strcmp(f_cstr, "arch" to cstr) == 0 or strcmp(f_cstr, "os" to cstr) == 0 or strcmp(f_cstr, "env" to cstr) == 0 or strcmp(f_cstr, "abi" to cstr) == 0 or strcmp(f_cstr, "data_layout" to cstr) == 0 or strcmp(f_cstr, "triple" to cstr) == 0 or strcmp(f_cstr, "llvm_type" to cstr) == 0 or strcmp(f_cstr, "active_block_exit" to cstr) == 0 or strcmp(f_cstr, "python_ext_module_name" to cstr) == 0 or strcmp(f_cstr, "python_exported_functions" to cstr) == 0 or strcmp(f_cstr, "python_exported_structs" to cstr) == 0:
-        if is_32:
-            return String.make("{ ptr, i32, i32 }" to cstr)
-        return String.make("{ ptr, i64, i64 }" to cstr)
-    elif strcmp(f_cstr, "kind" to cstr) == 0 or strcmp(f_cstr, "mode" to cstr) == 0 or strcmp(f_cstr, "severity" to cstr) == 0 or strcmp(f_cstr, "error_count" to cstr) == 0 or strcmp(f_cstr, "warning_count" to cstr) == 0 or strcmp(f_cstr, "panic_count" to cstr) == 0 or strcmp(f_cstr, "temp_counter" to cstr) == 0 or strcmp(f_cstr, "label_counter" to cstr) == 0 or strcmp(f_cstr, "string_counter" to cstr) == 0 or strcmp(f_cstr, "closure_counter" to cstr) == 0 or strcmp(f_cstr, "endianness" to cstr) == 0 or strcmp(f_cstr, "scope_depth" to cstr) == 0:
-        return String.make("i32" to cstr)
-    elif strcmp(f_cstr, "span" to cstr) == 0 or strcmp(f_cstr, "primary_span" to cstr) == 0:
-        return String.make("%Span" to cstr)
-    elif strcmp(f_cstr, "module_name" to cstr) == 0 or strcmp(f_cstr, "else_branch" to cstr) == 0 or strcmp(f_cstr, "alias" to cstr) == 0 or strcmp(f_cstr, "generics" to cstr) == 0 or strcmp(f_cstr, "lifetime" to cstr) == 0 or strcmp(f_cstr, "sym_type" to cstr) == 0:
-        return String.make("{ i8, ptr }" to cstr)
-    elif strcmp(f_cstr, "val" to cstr) == 0:
-        return String.make("double" to cstr)
-    elif strcmp(f_cstr, "is_async" to cstr) == 0 or strcmp(f_cstr, "is_vectorized" to cstr) == 0 or strcmp(f_cstr, "is_extern" to cstr) == 0 or strcmp(f_cstr, "is_variadic" to cstr) == 0 or strcmp(f_cstr, "is_mut" to cstr) == 0 or strcmp(f_cstr, "is_context_manager" to cstr) == 0 or strcmp(f_cstr, "use_color" to cstr) == 0 or strcmp(f_cstr, "has_value" to cstr) == 0 or strcmp(f_cstr, "padding" to cstr) == 0 or strcmp(f_cstr, "is_ref" to cstr) == 0 or strcmp(f_cstr, "has_val" to cstr) == 0 or strcmp(f_cstr, "is_struct" to cstr) == 0 or strcmp(f_cstr, "is_python_extern" to cstr) == 0 or strcmp(f_cstr, "has_python_embed" to cstr) == 0:
-        return String.make("i8" to cstr)
-    elif strcmp(f_cstr, "node_kind" to cstr) == 0 or strcmp(f_cstr, "start_byte" to cstr) == 0 or strcmp(f_cstr, "end_byte" to cstr) == 0 or strcmp(f_cstr, "start_row" to cstr) == 0 or strcmp(f_cstr, "start_col" to cstr) == 0 or strcmp(f_cstr, "end_row" to cstr) == 0 or strcmp(f_cstr, "end_col" to cstr) == 0:
-        return String.make("i32" to cstr)
-    elif strcmp(f_cstr, "len" to cstr) == 0 or strcmp(f_cstr, "cap" to cstr) == 0 or strcmp(f_cstr, "capacity" to cstr) == 0 or strcmp(f_cstr, "length" to cstr) == 0 or strcmp(f_cstr, "count" to cstr) == 0 or strcmp(f_cstr, "size" to cstr) == 0 or strcmp(f_cstr, "index" to cstr) == 0 or strcmp(f_cstr, "pointer_size" to cstr) == 0:
-        if is_32:
-            return String.make("i32" to cstr)
-        return String.make("i64" to cstr)
-    elif strcmp(f_cstr, "x" to cstr) == 0 or strcmp(f_cstr, "y" to cstr) == 0 or strcmp(f_cstr, "z" to cstr) == 0 or strcmp(f_cstr, "w" to cstr) == 0 or strcmp(f_cstr, "next_hygiene_id" to cstr) == 0 or strcmp(f_cstr, "wall_start" to cstr) == 0 or strcmp(f_cstr, "rss_start" to cstr) == 0 or strcmp(f_cstr, "rss_end" to cstr) == 0 or strcmp(f_cstr, "time_ns" to cstr) == 0:
-        return String.make("i64" to cstr)
-    elif strcmp(f_cstr, "left" to cstr) == 0 or strcmp(f_cstr, "right" to cstr) == 0 or strcmp(f_cstr, "body" to cstr) == 0 or strcmp(f_cstr, "cond" to cstr) == 0 or strcmp(f_cstr, "then_branch" to cstr) == 0 or strcmp(f_cstr, "inferred_type" to cstr) == 0 or strcmp(f_cstr, "data" to cstr) == 0 or strcmp(f_cstr, "buffer" to cstr) == 0 or strcmp(f_cstr, "return_type_annot" to cstr) == 0 or strcmp(f_cstr, "type_annots" to cstr) == 0 or strcmp(f_cstr, "payload" to cstr) == 0 or strcmp(f_cstr, "return_type" to cstr) == 0 or strcmp(f_cstr, "sema" to cstr) == 0 or strcmp(f_cstr, "current_scope" to cstr) == 0 or strcmp(f_cstr, "global_scope" to cstr) == 0 or strcmp(f_cstr, "current_function_return" to cstr) == 0 or strcmp(f_cstr, "inferred_return_type" to cstr) == 0 or strcmp(f_cstr, "decl_node" to cstr) == 0 or strcmp(f_cstr, "root_ast" to cstr) == 0 or strcmp(f_cstr, "parent" to cstr) == 0 or strcmp(f_cstr, "closure_node" to cstr) == 0 or strcmp(f_cstr, "resolved_type" to cstr) == 0 or strcmp(f_cstr, "current_struct_type" to cstr) == 0 or strcmp(f_cstr, "val_ptr" to cstr) == 0 or strcmp(f_cstr, "active_param_block" to cstr) == 0:
-        return String.make("ptr" to cstr)
-    if is_32:
-        return String.make("{ ptr, i32, i32 }" to cstr)
-    return String.make("{ ptr, i64, i64 }" to cstr)
-
-
 // Token-width table for plain int-family LLVM type names used by field
 // casts in struct-literal emission (0 when not an int-family token).
 fn type_token_width(t as String) as i32:
@@ -5784,7 +5733,7 @@ struct LLVMCodegen:
                                 inner_b[inner_l] = 0 to u8
                                 struct_name = String.make(inner_b to cstr)
                     if struct_name.data != None:
-                        res_type = get_struct_field_type(struct_name.data to cstr, field_name.data to cstr)
+                        res_type = self.get_struct_field_type(struct_name.data to cstr, field_name.data to cstr)
             if strcmp(res_type.data to cstr, "void" to cstr) == 0:
                 return field_ptr
             let reg as ptr[u8] = self.fresh_temp()
@@ -6762,7 +6711,7 @@ struct LLVMCodegen:
                 if node_kind(left) == NodeType.MemberExpr:
                     let field_name as String = node_name(left)
                     if field_name.data != None:
-                        val_type = get_struct_field_type("Node" to cstr, field_name.data to cstr)
+                        val_type = self.get_struct_field_type("Node" to cstr, field_name.data to cstr)
             if strcmp(val_type.data to cstr, "void" to cstr) == 0 or strcmp(val_type.data to cstr, "{ ptr, ptr }" to cstr) == 0:
                 val_type = String.make("ptr" to cstr)
             if node_kind(right) == NodeType.BooleanLiteral:
@@ -6803,7 +6752,7 @@ struct LLVMCodegen:
                 if node_kind(left) == NodeType.MemberExpr:
                     let field_name as String = node_name(left)
                     if field_name.data != None:
-                        target_type = get_struct_field_type("Node" to cstr, field_name.data to cstr)
+                        target_type = self.get_struct_field_type("Node" to cstr, field_name.data to cstr)
             if strcmp(target_type.data to cstr, "void" to cstr) == 0 or strcmp(target_type.data to cstr, "{ ptr, ptr }" to cstr) == 0:
                 target_type = val_type
             if node_kind(right) == NodeType.StringLiteral and (deref target_type.data) == 123 to u8:
@@ -7304,7 +7253,7 @@ struct LLVMCodegen:
                         let id_nm as String = node_name(obj_inner)
                         if id_nm.data != None and strcmp(id_nm.data to cstr, "self" to cstr) == 0 and (deref self).current_struct_name.len > 0 to usize:
                             s_name = (deref self).current_struct_name
-                let f_t as String = get_struct_field_type(s_name.data to cstr, field_name.data to cstr)
+                let f_t as String = self.get_struct_field_type(s_name.data to cstr, field_name.data to cstr)
                 if strcmp(f_t.data to cstr, "{ ptr, ptr }") != 0:
                     left_t_str = f_t
         elif node_kind(left) == NodeType.Identifier:
@@ -7397,7 +7346,7 @@ struct LLVMCodegen:
                         let id_nm as String = node_name(obj_inner)
                         if id_nm.data != None and strcmp(id_nm.data to cstr, "self" to cstr) == 0 and (deref self).current_struct_name.len > 0 to usize:
                             s_name = (deref self).current_struct_name
-                let f_t as String = get_struct_field_type(s_name.data to cstr, field_name.data to cstr)
+                let f_t as String = self.get_struct_field_type(s_name.data to cstr, field_name.data to cstr)
                 if strcmp(f_t.data to cstr, "{ ptr, ptr }") != 0:
                     right_t_str = f_t
         elif node_kind(right) == NodeType.Identifier:
@@ -8538,7 +8487,7 @@ struct LLVMCodegen:
                                     if strcmp(f_c, "source_code" to cstr) == 0 or strcmp(f_c, "file_path" to cstr) == 0:
                                         s_nm_c = "Lowerer" to cstr
                                 if strcmp(s_nm_c, "" to cstr) != 0:
-                                    let mem_t as String = get_struct_field_type(s_nm_c, f_nm.data to cstr)
+                                    let mem_t as String = self.get_struct_field_type(s_nm_c, f_nm.data to cstr)
                                     if mem_t.len > 0 to usize:
                                         pr_type = mem_t
                         if node_kind(pr_node) == NodeType.StringLiteral or (deref pr_val) == 64 to u8:
@@ -8862,7 +8811,7 @@ struct LLVMCodegen:
                                     if (deref self).type_aliases.has(ftn_ks):
                                         ft_val = (deref self).type_aliases[ftn_ks]
                                     if ft_val.len == 0 to usize:
-                                        ft_val = get_struct_field_type(c_name.data, fa_fnm.data)
+                                        ft_val = self.get_struct_field_type(c_name.data, fa_fnm.data)
                                 // Only adopt the field type for plain numeric
                                 // fields; the heuristic table's default
                                 // String handle must not hijack numeric
@@ -14957,7 +14906,7 @@ struct LLVMCodegen:
                             let id_nm as String = node_name(obj_inner)
                             if id_nm.data != None and strcmp(id_nm.data to cstr, "self" to cstr) == 0 and (deref self).current_struct_name.len > 0 to usize:
                                 s_name = (deref self).current_struct_name
-                        let f_t as String = get_struct_field_type(s_name.data to cstr, field_name.data to cstr)
+                        let f_t as String = self.get_struct_field_type(s_name.data to cstr, field_name.data to cstr)
                         if strcmp(f_t.data to cstr, "{ ptr, ptr }") != 0:
                             source_type = f_t
             elif node_kind(operand) == NodeType.Identifier:
@@ -15300,6 +15249,70 @@ struct LLVMCodegen:
         append_i64(ref (deref self).main_out, raw_len)
         append_cstr(ref (deref self).main_out, ", 2\n")
         return ins2
+
+    public fn get_struct_field_type(self as ptr[LLVMCodegen], s_cstr as cstr, f_cstr as cstr) as String:
+        // Registered declaration field types first: the heuristic table below
+        // defaults to String for any name it does not know, which hijacked
+        // every user-defined non-coordinate field (p.n, p.m, p.foo) into a
+        // String extractvalue (invalid IR).
+        let fk as StringBuilder = StringBuilder.make()
+        append_cstr(ref fk, "__ft_" to cstr)
+        append_cstr(ref fk, s_cstr)
+        append_cstr(ref fk, "." to cstr)
+        append_cstr(ref fk, f_cstr)
+        let fks as String = fk.to_string()
+        fk.deinit()
+        if (deref self).type_aliases.has(fks):
+            return (deref self).type_aliases[fks]
+        if s_cstr != None to cstr and strcmp(s_cstr, "Allocator" to cstr) == 0:
+            if strcmp(f_cstr, "ptr_alloc" to cstr) == 0 or strcmp(f_cstr, "ptr_resize" to cstr) == 0 or strcmp(f_cstr, "ptr_free" to cstr) == 0:
+                return String.make("{ ptr, ptr }" to cstr)
+            elif strcmp(f_cstr, "context" to cstr) == 0:
+                return String.make("ptr" to cstr)
+        if strcmp(s_cstr, "PerfPhase" to cstr) == 0:
+            if strcmp(f_cstr, "name" to cstr) == 0:
+                return String.make("ptr" to cstr)
+            elif strcmp(f_cstr, "time_ns" to cstr) == 0 or strcmp(f_cstr, "rss_start" to cstr) == 0 or strcmp(f_cstr, "rss_end" to cstr) == 0:
+                return String.make("i64" to cstr)
+        elif strcmp(s_cstr, "PerfState" to cstr) == 0:
+            if strcmp(f_cstr, "phase_buf" to cstr) == 0:
+                return String.make("ptr" to cstr)
+            elif strcmp(f_cstr, "phase_count" to cstr) == 0 or strcmp(f_cstr, "wall_start" to cstr) == 0 or strcmp(f_cstr, "rss_start" to cstr) == 0 or strcmp(f_cstr, "allocs_start" to cstr) == 0 or strcmp(f_cstr, "bytes_start" to cstr) == 0 or strcmp(f_cstr, "frees_start" to cstr) == 0:
+                return String.make("i64" to cstr)
+            elif strcmp(f_cstr, "enabled" to cstr) == 0:
+                return String.make("i8" to cstr)
+        if s_cstr != None to cstr and strcmp(s_cstr, "LLVMCodegen" to cstr) == 0 and strcmp(f_cstr, "target" to cstr) == 0:
+            return String.make("%Target" to cstr)
+        extern fn nizam_get_target_ptr_size() as i32
+        let is_32 as bool = nizam_get_target_ptr_size() == 4 to i32
+        if strcmp(f_cstr, "name" to cstr) == 0 or strcmp(f_cstr, "op" to cstr) == 0 or strcmp(f_cstr, "target" to cstr) == 0 or strcmp(f_cstr, "str_val" to cstr) == 0 or strcmp(f_cstr, "source_code" to cstr) == 0 or strcmp(f_cstr, "file_path" to cstr) == 0 or strcmp(f_cstr, "current_file" to cstr) == 0 or strcmp(f_cstr, "message" to cstr) == 0 or strcmp(f_cstr, "explanation" to cstr) == 0 or strcmp(f_cstr, "replacement" to cstr) == 0 or strcmp(f_cstr, "hint" to cstr) == 0 or strcmp(f_cstr, "note" to cstr) == 0 or strcmp(f_cstr, "arch" to cstr) == 0 or strcmp(f_cstr, "os" to cstr) == 0 or strcmp(f_cstr, "env" to cstr) == 0 or strcmp(f_cstr, "abi" to cstr) == 0 or strcmp(f_cstr, "data_layout" to cstr) == 0 or strcmp(f_cstr, "triple" to cstr) == 0 or strcmp(f_cstr, "llvm_type" to cstr) == 0 or strcmp(f_cstr, "active_block_exit" to cstr) == 0 or strcmp(f_cstr, "python_ext_module_name" to cstr) == 0 or strcmp(f_cstr, "python_exported_functions" to cstr) == 0 or strcmp(f_cstr, "python_exported_structs" to cstr) == 0:
+            if is_32:
+                return String.make("{ ptr, i32, i32 }" to cstr)
+            return String.make("{ ptr, i64, i64 }" to cstr)
+        elif strcmp(f_cstr, "kind" to cstr) == 0 or strcmp(f_cstr, "mode" to cstr) == 0 or strcmp(f_cstr, "severity" to cstr) == 0 or strcmp(f_cstr, "error_count" to cstr) == 0 or strcmp(f_cstr, "warning_count" to cstr) == 0 or strcmp(f_cstr, "panic_count" to cstr) == 0 or strcmp(f_cstr, "temp_counter" to cstr) == 0 or strcmp(f_cstr, "label_counter" to cstr) == 0 or strcmp(f_cstr, "string_counter" to cstr) == 0 or strcmp(f_cstr, "closure_counter" to cstr) == 0 or strcmp(f_cstr, "endianness" to cstr) == 0 or strcmp(f_cstr, "scope_depth" to cstr) == 0:
+            return String.make("i32" to cstr)
+        elif strcmp(f_cstr, "span" to cstr) == 0 or strcmp(f_cstr, "primary_span" to cstr) == 0:
+            return String.make("%Span" to cstr)
+        elif strcmp(f_cstr, "module_name" to cstr) == 0 or strcmp(f_cstr, "else_branch" to cstr) == 0 or strcmp(f_cstr, "alias" to cstr) == 0 or strcmp(f_cstr, "generics" to cstr) == 0 or strcmp(f_cstr, "lifetime" to cstr) == 0 or strcmp(f_cstr, "sym_type" to cstr) == 0:
+            return String.make("{ i8, ptr }" to cstr)
+        elif strcmp(f_cstr, "val" to cstr) == 0:
+            return String.make("double" to cstr)
+        elif strcmp(f_cstr, "is_async" to cstr) == 0 or strcmp(f_cstr, "is_vectorized" to cstr) == 0 or strcmp(f_cstr, "is_extern" to cstr) == 0 or strcmp(f_cstr, "is_variadic" to cstr) == 0 or strcmp(f_cstr, "is_mut" to cstr) == 0 or strcmp(f_cstr, "is_context_manager" to cstr) == 0 or strcmp(f_cstr, "use_color" to cstr) == 0 or strcmp(f_cstr, "has_value" to cstr) == 0 or strcmp(f_cstr, "padding" to cstr) == 0 or strcmp(f_cstr, "is_ref" to cstr) == 0 or strcmp(f_cstr, "has_val" to cstr) == 0 or strcmp(f_cstr, "is_struct" to cstr) == 0 or strcmp(f_cstr, "is_python_extern" to cstr) == 0 or strcmp(f_cstr, "has_python_embed" to cstr) == 0:
+            return String.make("i8" to cstr)
+        elif strcmp(f_cstr, "node_kind" to cstr) == 0 or strcmp(f_cstr, "start_byte" to cstr) == 0 or strcmp(f_cstr, "end_byte" to cstr) == 0 or strcmp(f_cstr, "start_row" to cstr) == 0 or strcmp(f_cstr, "start_col" to cstr) == 0 or strcmp(f_cstr, "end_row" to cstr) == 0 or strcmp(f_cstr, "end_col" to cstr) == 0:
+            return String.make("i32" to cstr)
+        elif strcmp(f_cstr, "len" to cstr) == 0 or strcmp(f_cstr, "cap" to cstr) == 0 or strcmp(f_cstr, "capacity" to cstr) == 0 or strcmp(f_cstr, "length" to cstr) == 0 or strcmp(f_cstr, "count" to cstr) == 0 or strcmp(f_cstr, "size" to cstr) == 0 or strcmp(f_cstr, "index" to cstr) == 0 or strcmp(f_cstr, "pointer_size" to cstr) == 0:
+            if is_32:
+                return String.make("i32" to cstr)
+            return String.make("i64" to cstr)
+        elif strcmp(f_cstr, "x" to cstr) == 0 or strcmp(f_cstr, "y" to cstr) == 0 or strcmp(f_cstr, "z" to cstr) == 0 or strcmp(f_cstr, "w" to cstr) == 0 or strcmp(f_cstr, "next_hygiene_id" to cstr) == 0 or strcmp(f_cstr, "wall_start" to cstr) == 0 or strcmp(f_cstr, "rss_start" to cstr) == 0 or strcmp(f_cstr, "rss_end" to cstr) == 0 or strcmp(f_cstr, "time_ns" to cstr) == 0:
+            return String.make("i64" to cstr)
+        elif strcmp(f_cstr, "left" to cstr) == 0 or strcmp(f_cstr, "right" to cstr) == 0 or strcmp(f_cstr, "body" to cstr) == 0 or strcmp(f_cstr, "cond" to cstr) == 0 or strcmp(f_cstr, "then_branch" to cstr) == 0 or strcmp(f_cstr, "inferred_type" to cstr) == 0 or strcmp(f_cstr, "data" to cstr) == 0 or strcmp(f_cstr, "buffer" to cstr) == 0 or strcmp(f_cstr, "return_type_annot" to cstr) == 0 or strcmp(f_cstr, "type_annots" to cstr) == 0 or strcmp(f_cstr, "payload" to cstr) == 0 or strcmp(f_cstr, "return_type" to cstr) == 0 or strcmp(f_cstr, "sema" to cstr) == 0 or strcmp(f_cstr, "current_scope" to cstr) == 0 or strcmp(f_cstr, "global_scope" to cstr) == 0 or strcmp(f_cstr, "current_function_return" to cstr) == 0 or strcmp(f_cstr, "inferred_return_type" to cstr) == 0 or strcmp(f_cstr, "decl_node" to cstr) == 0 or strcmp(f_cstr, "root_ast" to cstr) == 0 or strcmp(f_cstr, "parent" to cstr) == 0 or strcmp(f_cstr, "closure_node" to cstr) == 0 or strcmp(f_cstr, "resolved_type" to cstr) == 0 or strcmp(f_cstr, "current_struct_type" to cstr) == 0 or strcmp(f_cstr, "val_ptr" to cstr) == 0 or strcmp(f_cstr, "active_param_block" to cstr) == 0:
+            return String.make("ptr" to cstr)
+        if is_32:
+            return String.make("{ ptr, i32, i32 }" to cstr)
+        return String.make("{ ptr, i64, i64 }" to cstr)
+
 
     public fn coerce_list_item(
         self as ptr[LLVMCodegen],
@@ -17363,7 +17376,7 @@ struct LLVMCodegen:
         if not is_agg_coll and node_kind(collection) == NodeType.MemberExpr:
             let f_nm as String = node_name(collection)
             if f_nm.data != None:
-                let f_t as String = get_struct_field_type("Node" to cstr, f_nm.data to cstr)
+                let f_t as String = self.get_struct_field_type("Node" to cstr, f_nm.data to cstr)
                 if strcmp(f_t.data to cstr, "{ ptr, i64, i64 }" to cstr) == 0 or strcmp(f_t.data to cstr, "{ ptr, i32, i32 }" to cstr) == 0:
                     is_agg_coll = True
         // `(ref <byval-handle local>)[idx]`: emit_lvalue_ptr returned the
@@ -18089,7 +18102,7 @@ struct LLVMCodegen:
                 return r_llvm
         let f_nm as String = node_name(decl)
         if f_nm.data != None to ptr[u8]:
-            return get_struct_field_type("Node" to cstr, f_nm.data to cstr)
+            return self.get_struct_field_type("Node" to cstr, f_nm.data to cstr)
         return String.make("ptr" to cstr)
 
     public fn emit_one_struct_field(
