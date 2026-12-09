@@ -273,6 +273,26 @@ Documented in `docs/jit-design.md` (self-JIT addendum). In order:
   fn signatures, `public`/`private`-modified fns, async fns, generic
   fns/structs, module-level VarDecls, macros, classes.
 
+- [x] **Symbol-level signature cache** (DONE 2026-12-09): the interface-stub
+  fast path still paid the lowerer's per-fn cost (~30-60us/fn) on every
+  snippet. The first full load now also writes `modsig_<content-hash>.sig`
+  (decl sequence + serialized fn signatures); on a hit the types-only text
+  is lowered and FunDecl nodes are SYNTHESIZED from the signatures, skipping
+  tree-sitter+lowering for every fn. Round-trip validated at write time
+  (decl count, kinds, fn names/param counts, struct layouts); any parse
+  failure falls back to the stub path, then to full load. Verified: fresh
+  populate + SIG HIT sessions byte-identical for struct-typed and
+  List[i64]-generic signatures (7/3/14/3); content change invalidates;
+  truncated sig file falls back to STUB HIT. Two pre-existing stub bugs
+  fixed en route: (a) decl slices used inclusive end rows, so a struct
+  followed by a fn absorbed the fn's header line (end-exclusive span
+  clamp `sema_iface_decl_slice`); (b) stub validation compared struct
+  names by data POINTER, always failing for non-interned names (strcmp).
+  Env-gated trace: NIZAM_IFACE_DEBUG=1. Measured (80-fn module, 8
+  executing snippets, wall time): full load 1.53s, stub path 1.41s,
+  signature path 1.30s (sig generation 1.43s) — the eliminated per-fn
+  lowering grows with module size.
+
 ## 3. Distribution prerequisites (before apt/pacman packages)
 
 - [x] **Installed-`std` fallback in import resolution** (DONE 2026-12-02):

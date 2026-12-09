@@ -5,8 +5,8 @@ from std.option import Empty, Option
 from std.string import String, StringBuilder
 
 from error import Diagnostic, DiagnosticEngine, Severity
-from lower import Lowerer, make_lowerer_from_cstr, make_lowerer_mantiq_from_cstr
-from symbols import IdentifierData, ImportKind, LanguageMode, Node, NodeType, Scope, Span, Symbol, SymbolKind, TypeAnnotation, add_captured_var, node_access_modifier, node_alias, node_auto_drops, node_body, node_captured_vars, node_cond, node_declarations, node_declarations_ptr, node_else_branch, node_file_path, node_import_kind, node_imported_symbols, node_inferred_type, node_is_async, node_is_extern, node_is_gil_independent, node_is_mut, node_is_nogil, node_is_python_extern, node_is_variadic, node_kind, node_left, node_name, node_op, node_params, node_params_ptr, node_python_module, node_return_names, node_return_type_annot, node_right, node_span, node_str_val, node_target, node_then_branch, node_type_annots, node_val, set_node_auto_drops, set_node_body, set_node_declarations, set_node_inferred_type, set_node_is_gil_independent, set_node_is_nogil, set_node_left, set_node_module_name, set_node_name
+from lower import Lowerer, TypeAnnotListWrapper, make_lowerer_from_cstr, make_lowerer_mantiq_from_cstr
+from symbols import FunDeclData, IdentifierData, ImportKind, LanguageMode, Node, NodeType, Scope, Span, Symbol, SymbolKind, TypeAnnotation, VarDeclData, make_node, add_captured_var, node_access_modifier, node_alias, node_auto_drops, node_body, node_captured_vars, node_cond, node_declarations, node_declarations_ptr, node_else_branch, node_file_path, node_import_kind, node_imported_symbols, node_inferred_type, node_is_async, node_is_extern, node_is_gil_independent, node_is_mut, node_is_nogil, node_is_python_extern, node_is_variadic, node_kind, node_left, node_name, node_op, node_params, node_params_ptr, node_python_module, node_return_names, node_return_type_annot, node_right, node_span, node_str_val, node_target, node_then_branch, node_type_annots, node_val, set_node_auto_drops, set_node_body, set_node_declarations, set_node_inferred_type, set_node_is_gil_independent, set_node_is_nogil, set_node_left, set_node_module_name, set_node_name
 from types import Type, TypeKind, make_type
 
 
@@ -246,6 +246,567 @@ fn sema_iface_fn_header(content as String, row as i64, out as ptr[StringBuilder]
         (deref out).append_slice(hdr.data, b)
     (deref out).append("\n" to cstr)
     return True
+
+
+// ── Symbol-level signature cache (JIT §2 follow-up) ─────────────────────────
+// The interface-stub fast path above still pays the LOWERER's per-fn cost on
+// every compile (~30-60us/fn — an extern fn lowers nearly as expensively as a
+// fn with a body). This cache eliminates that: alongside modiface_<hash>.nz,
+// the first full load also writes modsig_<hash>.sig — the module's decl
+// sequence (T = verbatim type/import decl, F = fn signature) plus each fn's
+// serialized signature. On a hit the types-only text is lowered (no fn
+// headers at all) and the FunDecl nodes are SYNTHESIZED from the signatures,
+// skipping tree-sitter+lowering for every fn. Any parse/validation failure
+// falls back to the stub path, which itself falls back to a full load.
+
+fn sema_sig_path(content as String) as String:
+    extern fn getenv(name as cstr) as cstr
+    let home as cstr = getenv("HOME" to cstr)
+    if home == None to cstr:
+        return String.make("" to cstr)
+    let h as String = sema_iface_hash(content.data to cstr, content.len)
+    let sb as StringBuilder = StringBuilder.make()
+    sb.append(home)
+    sb.append("/.cache/nizam/modsig_" to cstr)
+    sb.append(h.data to cstr)
+    sb.append(".sig" to cstr)
+    return sb.to_string()
+
+
+fn sema_sig_append_nat(sb as ptr[StringBuilder], n as i64):
+    extern fn sprintf(str as ptr[u8], format as cstr, ...) as i32
+    let buf as ptr[u8] = malloc(24 to usize) to ptr[u8]
+    let _sp as i32 = sprintf(buf, "%ld" to cstr, n)
+    sb.append(buf to cstr)
+    free(buf to ptr)
+
+
+fn sema_sig_nat(s as String) as i64:
+    if s.len == 0 to usize:
+        return -1 to i64
+    var v as i64 = 0 to i64
+    var i as usize = 0 to usize
+    while i < s.len:
+        let ch as u8 = s.data[i]
+        if ch < 48 to u8 or ch > 57 to u8:
+            return -1 to i64
+        v = v * 10 to i64 + (ch - 48 to u8) to i64
+        i = i + 1 to usize
+    return v
+
+
+// TypeAnnotation wire format (single line, parens + spaces):
+//   (A <name> <ref 0|1> <mut 0|1> <lifetime|-> <G...> <P...> <R...>)
+//   G/P: (G -1) = Empty, (G n a1..an) = Some(list); R: (R 0) none, (R 1 a).
+fn sema_annot_write(sb as ptr[StringBuilder], a as ptr[TypeAnnotation]):
+    sb.append("(A " to cstr)
+    sb.append((deref a).name.data to cstr)
+    if (deref a).is_ref:
+        sb.append(" 1" to cstr)
+    else:
+        sb.append(" 0" to cstr)
+    if (deref a).is_mut:
+        sb.append(" 1" to cstr)
+    else:
+        sb.append(" 0" to cstr)
+    let lo as ptr[OptionLayout] = (ref (deref a).lifetime) to ptr[OptionLayout]
+    if (deref lo).has_val == 1 to u8:
+        let lp as ptr[String] = (deref lo).val_ptr to ptr[String]
+        sb.append(" " to cstr)
+        sb.append((deref lp).data to cstr)
+    else:
+        sb.append(" -" to cstr)
+    let go as ptr[OptionLayout] = (ref (deref a).generics) to ptr[OptionLayout]
+    if (deref go).has_val == 1 to u8:
+        let gp as ptr[List[TypeAnnotation]] = (deref go).val_ptr to ptr[List[TypeAnnotation]]
+        sb.append(" (G " to cstr)
+        sema_sig_append_nat(sb, (deref gp).length())
+        var gi as i64 = 0 to i64
+        while gi < (deref gp).length():
+            sb.append(" " to cstr)
+            let ga as ptr[TypeAnnotation] = ref (deref gp)[gi]
+            sema_annot_write(sb, ga)
+            gi = gi + 1 to i64
+        sb.append(")" to cstr)
+    else:
+        sb.append(" (G -1)" to cstr)
+    let po as ptr[OptionLayout] = (ref (deref a).params) to ptr[OptionLayout]
+    if (deref po).has_val == 1 to u8:
+        let pp as ptr[List[TypeAnnotation]] = (deref po).val_ptr to ptr[List[TypeAnnotation]]
+        sb.append(" (P " to cstr)
+        sema_sig_append_nat(sb, (deref pp).length())
+        var pi as i64 = 0 to i64
+        while pi < (deref pp).length():
+            sb.append(" " to cstr)
+            let pa as ptr[TypeAnnotation] = ref (deref pp)[pi]
+            sema_annot_write(sb, pa)
+            pi = pi + 1 to i64
+        sb.append(")" to cstr)
+    else:
+        sb.append(" (P -1)" to cstr)
+    if (deref a).return_type != None to ptr[TypeAnnotation]:
+        sb.append(" (R 1 " to cstr)
+        sema_annot_write(sb, (deref a).return_type)
+        sb.append(")" to cstr)
+    else:
+        sb.append(" (R 0)" to cstr)
+    sb.append(")" to cstr)
+
+
+fn sema_dbg(msg as cstr):
+    extern fn getenv(name as cstr) as cstr
+    extern fn dprintf(fd as i32, format as cstr, ...) as i32
+    let d as cstr = getenv("NIZAM_IFACE_DEBUG" to cstr)
+    if d == None to cstr:
+        return
+    let _w as i32 = dprintf(2 to i32, "%s\n" to cstr, msg)
+
+
+// Decl-text slice with end-exclusive span semantics: a span ending at
+// column 0 of row N stops at row N-1 (tree-sitter [start, end) spans), so
+// the inclusive row slice must not absorb the NEXT decl's header line.
+fn sema_iface_decl_slice(content as String, sp as Span) as String:
+    var er as i64 = sp.end_row to i64 + 1
+    if sp.end_col == 0 to i32 and sp.end_row > sp.start_row:
+        er = er - 1 to i64
+    return sema_row_slice(content, sp.start_row to i64 + 1, er)
+
+
+fn sema_dbg_nat(label as cstr, n as i64):
+    extern fn getenv(name as cstr) as cstr
+    extern fn dprintf(fd as i32, format as cstr, ...) as i32
+    let d as cstr = getenv("NIZAM_IFACE_DEBUG" to cstr)
+    if d == None to cstr:
+        return
+    let _w as i32 = dprintf(2 to i32, "%s%ld\n" to cstr, label, n)
+
+
+fn sema_sig_streq(a as String, b as cstr) as bool:
+    if a.data == None to ptr[u8]:
+        return False
+    return strcmp(a.data to cstr, b) == 0
+
+
+// Split one line into tokens: '(' and ')' are tokens, whitespace separates.
+fn sema_sig_tokenize(line as String) as List[String]:
+    var toks as List[String] = List[String]()
+    var cur as StringBuilder = StringBuilder.make()
+    var i as usize = 0 to usize
+    while i < line.len:
+        let ch as u8 = line.data[i]
+        if ch == 32 to u8 or ch == 9 to u8 or ch == 10 to u8 or ch == 13 to u8:
+            if cur.len > 0 to usize:
+                toks.append(cur.to_string())
+                cur = StringBuilder.make()
+        elif ch == 40 to u8 or ch == 41 to u8:
+            if cur.len > 0 to usize:
+                toks.append(cur.to_string())
+                cur = StringBuilder.make()
+            if ch == 40 to u8:
+                toks.append(String.make("(" to cstr))
+            else:
+                toks.append(String.make(")" to cstr))
+        else:
+            cur.append_char(ch)
+        i = i + 1 to usize
+    if cur.len > 0 to usize:
+        toks.append(cur.to_string())
+    return toks
+
+
+// Out-of-bounds-safe token read: "" never matches a structural token.
+fn sema_sig_tok(toks as List[String], i as i64) as String:
+    if i < 0 to i64 or i >= toks.length():
+        return String.make("" to cstr)
+    return toks[i]
+
+
+fn sema_sig_parse_annot(toks as List[String], idx as ptr[i64]) as ptr[TypeAnnotation]:
+    if not sema_sig_streq(sema_sig_tok(toks, deref idx), "(" to cstr) or not sema_sig_streq(sema_sig_tok(toks, (deref idx) + 1 to i64), "A" to cstr):
+        return None to ptr[TypeAnnotation]
+    (deref idx) = (deref idx) + 2 to i64
+    let nm as String = sema_sig_tok(toks, deref idx)
+    if nm.len == 0 to usize:
+        return None to ptr[TypeAnnotation]
+    (deref idx) = (deref idx) + 1 to i64
+    let a as ptr[TypeAnnotation] = make_ast[TypeAnnotation](1 to usize) to ptr[TypeAnnotation]
+    (deref a).name = nm
+    (deref a).is_ref = sema_sig_streq(sema_sig_tok(toks, deref idx), "1" to cstr)
+    (deref idx) = (deref idx) + 1 to i64
+    (deref a).is_mut = sema_sig_streq(sema_sig_tok(toks, deref idx), "1" to cstr)
+    (deref idx) = (deref idx) + 1 to i64
+    let lt as String = sema_sig_tok(toks, deref idx)
+    if sema_sig_streq(lt, "-" to cstr):
+        (deref a).lifetime = Empty
+    elif lt.len > 0 to usize:
+        (deref a).lifetime = Some(lt)
+    else:
+        return None to ptr[TypeAnnotation]
+    (deref idx) = (deref idx) + 1 to i64
+    if not sema_sig_streq(sema_sig_tok(toks, deref idx), "(" to cstr) or not sema_sig_streq(sema_sig_tok(toks, (deref idx) + 1 to i64), "G" to cstr):
+        return None to ptr[TypeAnnotation]
+    (deref idx) = (deref idx) + 2 to i64
+    let gt as String = sema_sig_tok(toks, deref idx)
+    if sema_sig_streq(gt, "-1" to cstr):
+        (deref a).generics = Empty
+        (deref idx) = (deref idx) + 1 to i64
+    else:
+        var gn as i64 = sema_sig_nat(gt)
+        if gn < 0 to i64:
+            return None to ptr[TypeAnnotation]
+        (deref idx) = (deref idx) + 1 to i64
+        var gl as List[TypeAnnotation] = List[TypeAnnotation]()
+        var gi as i64 = 0 to i64
+        while gi < gn:
+            let sub as ptr[TypeAnnotation] = sema_sig_parse_annot(toks, idx)
+            if sub == None to ptr[TypeAnnotation]:
+                return None to ptr[TypeAnnotation]
+            gl.append(deref sub)
+            gi = gi + 1 to i64
+        (deref a).generics = Some(gl)
+    if not sema_sig_streq(sema_sig_tok(toks, deref idx), ")" to cstr):
+        return None to ptr[TypeAnnotation]
+    (deref idx) = (deref idx) + 1 to i64
+    if not sema_sig_streq(sema_sig_tok(toks, deref idx), "(" to cstr) or not sema_sig_streq(sema_sig_tok(toks, (deref idx) + 1 to i64), "P" to cstr):
+        return None to ptr[TypeAnnotation]
+    (deref idx) = (deref idx) + 2 to i64
+    let pt as String = sema_sig_tok(toks, deref idx)
+    if sema_sig_streq(pt, "-1" to cstr):
+        (deref a).params = Empty
+        (deref idx) = (deref idx) + 1 to i64
+    else:
+        var pn as i64 = sema_sig_nat(pt)
+        if pn < 0 to i64:
+            return None to ptr[TypeAnnotation]
+        (deref idx) = (deref idx) + 1 to i64
+        var pl as List[TypeAnnotation] = List[TypeAnnotation]()
+        var pi as i64 = 0 to i64
+        while pi < pn:
+            let sub as ptr[TypeAnnotation] = sema_sig_parse_annot(toks, idx)
+            if sub == None to ptr[TypeAnnotation]:
+                return None to ptr[TypeAnnotation]
+            pl.append(deref sub)
+            pi = pi + 1 to i64
+        (deref a).params = Some(pl)
+    if not sema_sig_streq(sema_sig_tok(toks, deref idx), ")" to cstr):
+        return None to ptr[TypeAnnotation]
+    (deref idx) = (deref idx) + 1 to i64
+    if not sema_sig_streq(sema_sig_tok(toks, deref idx), "(" to cstr) or not sema_sig_streq(sema_sig_tok(toks, (deref idx) + 1 to i64), "R" to cstr):
+        return None to ptr[TypeAnnotation]
+    (deref idx) = (deref idx) + 2 to i64
+    let rt as String = sema_sig_tok(toks, deref idx)
+    if sema_sig_streq(rt, "0" to cstr):
+        (deref a).return_type = None to ptr[TypeAnnotation]
+        (deref idx) = (deref idx) + 1 to i64
+    elif sema_sig_streq(rt, "1" to cstr):
+        (deref idx) = (deref idx) + 1 to i64
+        let ra as ptr[TypeAnnotation] = sema_sig_parse_annot(toks, idx)
+        if ra == None to ptr[TypeAnnotation]:
+            return None to ptr[TypeAnnotation]
+        (deref a).return_type = ra
+    else:
+        return None to ptr[TypeAnnotation]
+    if not sema_sig_streq(sema_sig_tok(toks, deref idx), ")" to cstr):
+        return None to ptr[TypeAnnotation]
+    (deref idx) = (deref idx) + 1 to i64
+    if not sema_sig_streq(sema_sig_tok(toks, deref idx), ")" to cstr):
+        return None to ptr[TypeAnnotation]
+    (deref idx) = (deref idx) + 1 to i64
+    return a
+
+
+// Parse an annot from a line segment; "-" yields None with ok=True.
+fn sema_sig_annot_from_text(text as String, ok as ptr[bool]) as ptr[TypeAnnotation]:
+    if sema_sig_streq(text, "-" to cstr):
+        (deref ok) = True
+        return None to ptr[TypeAnnotation]
+    let toks as List[String] = sema_sig_tokenize(text)
+    var idx as i64 = 0 to i64
+    let a as ptr[TypeAnnotation] = sema_sig_parse_annot(toks, ref idx)
+    if a == None to ptr[TypeAnnotation] or idx != toks.length():
+        (deref ok) = False
+        return None to ptr[TypeAnnotation]
+    (deref ok) = True
+    return a
+
+
+fn sema_sig_zero_span() as Span:
+    return Span(start_byte = 0 to i32, end_byte = 0 to i32, start_row = 0 to i32, start_col = 0 to i32, end_row = 0 to i32, end_col = 0 to i32)
+
+
+// Synthesize an extern FunDecl node from a parsed signature.
+fn sema_sig_make_fn(name as String, variadic as bool, ret as ptr[TypeAnnotation], pnames as List[String], pannots as List[Option[ptr[TypeAnnotation]]]) as ptr[Node]:
+    let n as ptr[Node] = make_node(NodeType.FunDecl, sema_sig_zero_span())
+    let data as ptr[FunDeclData] = make_ast[FunDeclData](1 to usize) to ptr[FunDeclData]
+    (deref data).name = name
+    (deref data).body = None to ptr[Node]
+    (deref data).is_async = False
+    (deref data).is_extern = True
+    (deref data).is_variadic = variadic
+    (deref data).return_type_annot = ret
+    (deref data).is_override = False
+    (deref data).is_final = False
+    (deref data).access_modifier = String.make("" to cstr)
+    (deref data).is_nogil = False
+    (deref data).is_gil_independent = False
+    (deref data).is_python_extern = False
+    (deref data).python_module = String.make("" to cstr)
+    (deref data).lifetime_params = List[String]()
+    var params as List[ptr[Node]] = List[ptr[Node]]()
+    let taw as ptr[TypeAnnotListWrapper] = make_ast[TypeAnnotListWrapper](1 to usize) to ptr[TypeAnnotListWrapper]
+    (deref taw).list = List[Option[ptr[TypeAnnotation]]]()
+    var i as i64 = 0 to i64
+    while i < pnames.length():
+        let pn as ptr[Node] = make_node(NodeType.VarDecl, sema_sig_zero_span())
+        let pd as ptr[VarDeclData] = make_ast[VarDeclData](1 to usize) to ptr[VarDeclData]
+        (deref pd).name = pnames[i]
+        (deref pd).left = None to ptr[Node]
+        (deref pd).is_mut = False
+        (deref pd).access_modifier = String.make("" to cstr)
+        let pw as ptr[TypeAnnotListWrapper] = make_ast[TypeAnnotListWrapper](1 to usize) to ptr[TypeAnnotListWrapper]
+        (deref pw).list = List[Option[ptr[TypeAnnotation]]]()
+        (deref pw).list.append(pannots[i])
+        (deref pd).type_annots = ref (deref pw).list
+        (deref pn).data = pd to ptr[u8]
+        params.append(pn)
+        (deref taw).list.append(pannots[i])
+        i = i + 1 to i64
+    (deref data).params = params
+    (deref data).type_annots = ref (deref taw).list
+    (deref n).data = data to ptr[u8]
+    return n
+
+
+fn sema_sig_join_tail(parts as List[String]) as String:
+    var sb as StringBuilder = StringBuilder.make()
+    var j as i64 = 1 to i64
+    while j < parts.length():
+        if j > 1 to i64:
+            sb.append(" " to cstr)
+        sb.append(parts[j].data to cstr)
+        j = j + 1 to i64
+    return sb.to_string()
+
+
+// Load a modsig file: lower the types-only text, synthesize the fn decls,
+// and rebuild the module's declaration list in the recorded SEQ order.
+// Returns the Program root, or None on any inconsistency (caller falls back).
+fn sema_sig_load(text as String, resolved_path as String, out_content as ptr[String], out_lowerer as ptr[ptr[Lowerer]]) as ptr[Node]:
+    let lines as List[String] = text.splitlines()
+    if lines.length() < 4 to i64:
+        return None to ptr[Node]
+    if not sema_sig_streq(lines[0], "NIZAMSIG1" to cstr) or not sema_sig_streq(lines[2], "TYPES" to cstr):
+        return None to ptr[Node]
+    let seq_parts as List[String] = lines[1].split(" " to cstr)
+    if seq_parts.length() != 2 to i64 or not sema_sig_streq(seq_parts[0], "SEQ" to cstr):
+        return None to ptr[Node]
+    let tags as String = seq_parts[1]
+    var types_sb as StringBuilder = StringBuilder.make()
+    var ti as i64 = 3 to i64
+    while ti < lines.length() and not sema_sig_streq(lines[ti], "ENDTYPES" to cstr):
+        types_sb.append(lines[ti].data to cstr)
+        types_sb.append("\n" to cstr)
+        ti = ti + 1 to i64
+    if ti >= lines.length():
+        return None to ptr[Node]
+    let types_text as String = types_sb.to_string()
+    let lowerer as ptr[Lowerer] = make_lowerer_from_cstr(types_text.data to cstr, resolved_path.data to cstr)
+    let troot as ptr[Node] = lowerer.lower_source()
+    if troot == None to ptr[Node]:
+        return None to ptr[Node]
+    let tdecls as List[ptr[Node]] = node_declarations(troot)
+    var tnext as i64 = 0 to i64
+    var fns as List[ptr[Node]] = List[ptr[Node]]()
+    var fi as i64 = ti + 1 to i64
+    var have_fn as bool = False
+    var fname as String = String.make("" to cstr)
+    var fvar as bool = False
+    var fret as ptr[TypeAnnotation] = None to ptr[TypeAnnotation]
+    var pnames as List[String] = List[String]()
+    var pannots as List[Option[ptr[TypeAnnotation]]] = List[Option[ptr[TypeAnnotation]]]()
+    var ok_all as bool = True
+    while fi < lines.length() and not sema_sig_streq(lines[fi], "END" to cstr) and ok_all:
+        let ln as String = lines[fi]
+        let parts as List[String] = ln.split(" " to cstr)
+        if parts.length() == 0 to i64:
+            ok_all = False
+        elif sema_sig_streq(parts[0], "FN" to cstr):
+            if parts.length() != 3 to i64:
+                ok_all = False
+            else:
+                if have_fn:
+                    if pannots.length() != pnames.length():
+                        ok_all = False
+                    else:
+                        fns.append(sema_sig_make_fn(fname, fvar, fret, pnames, pannots))
+                fname = parts[1]
+                fvar = sema_sig_streq(parts[2], "1" to cstr)
+                fret = None to ptr[TypeAnnotation]
+                pnames = List[String]()
+                pannots = List[Option[ptr[TypeAnnotation]]]()
+                have_fn = True
+        elif sema_sig_streq(parts[0], "R" to cstr):
+            if not have_fn:
+                ok_all = False
+            else:
+                let atxt as String = sema_sig_join_tail(parts)
+                var ok as bool = False
+                fret = sema_sig_annot_from_text(atxt, ref ok)
+                if not ok:
+                    ok_all = False
+        elif sema_sig_streq(parts[0], "P" to cstr):
+            if not have_fn or parts.length() != 2 to i64 or pannots.length() != pnames.length():
+                ok_all = False
+            else:
+                pnames.append(parts[1])
+        elif sema_sig_streq(parts[0], "A" to cstr):
+            if not have_fn or pannots.length() != pnames.length() - 1 to i64:
+                ok_all = False
+            else:
+                let atxt as String = sema_sig_join_tail(parts)
+                var ok as bool = False
+                let pa as ptr[TypeAnnotation] = sema_sig_annot_from_text(atxt, ref ok)
+                if not ok:
+                    ok_all = False
+                elif pa == None to ptr[TypeAnnotation]:
+                    pannots.append(Empty)
+                else:
+                    pannots.append(Some(pa))
+        else:
+            ok_all = False
+        fi = fi + 1 to i64
+    if not ok_all or fi >= lines.length():
+        return None to ptr[Node]
+    if have_fn:
+        if pannots.length() != pnames.length():
+            return None to ptr[Node]
+        fns.append(sema_sig_make_fn(fname, fvar, fret, pnames, pannots))
+    var fnext as i64 = 0 to i64
+    var final_decls as List[ptr[Node]] = List[ptr[Node]]()
+    var si as usize = 0 to usize
+    while si < tags.len:
+        let tag as u8 = tags.data[si]
+        if tag == 84 to u8:
+            if tnext >= tdecls.length():
+                return None to ptr[Node]
+            final_decls.append(tdecls[tnext])
+            tnext = tnext + 1 to i64
+        elif tag == 70 to u8:
+            if fnext >= fns.length():
+                return None to ptr[Node]
+            final_decls.append(fns[fnext])
+            fnext = fnext + 1 to i64
+        else:
+            return None to ptr[Node]
+        si = si + 1 to usize
+    if tnext != tdecls.length() or fnext != fns.length():
+        return None to ptr[Node]
+    let dptr as ptr[List[ptr[Node]]] = node_declarations_ptr(troot)
+    if dptr == None to ptr[List[ptr[Node]]]:
+        return None to ptr[Node]
+    (deref dptr) = final_decls
+    (deref out_content) = types_text
+    (deref out_lowerer) = lowerer
+    return troot
+
+
+// Build (and round-trip-validate) the modsig text for a fully loaded module.
+// Returns "" when the module is not cacheable or validation fails.
+fn sema_sig_build(decls as List[ptr[Node]], content as String, resolved_path as String) as String:
+    if decls.length() == 0 to i64:
+        return String.make("" to cstr)
+    var types_sb as StringBuilder = StringBuilder.make()
+    var seq_sb as StringBuilder = StringBuilder.make()
+    var rec_sb as StringBuilder = StringBuilder.make()
+    var i as i64 = 0 to i64
+    while i < decls.length():
+        let dn as ptr[Node] = decls[i]
+        let dk as NodeType = node_kind(dn)
+        if dk == NodeType.FunDecl:
+            seq_sb.append_char(70 to u8)
+            let fd as ptr[FunDeclData] = (deref dn).data to ptr[FunDeclData]
+            rec_sb.append("FN " to cstr)
+            rec_sb.append((deref fd).name.data to cstr)
+            if (deref fd).is_variadic:
+                rec_sb.append(" 1\n" to cstr)
+            else:
+                rec_sb.append(" 0\n" to cstr)
+            rec_sb.append("R " to cstr)
+            if (deref fd).return_type_annot != None to ptr[TypeAnnotation]:
+                sema_annot_write(ref rec_sb, (deref fd).return_type_annot)
+            else:
+                rec_sb.append("-" to cstr)
+            rec_sb.append("\n" to cstr)
+            let ps as List[ptr[Node]] = (deref fd).params
+            var pi as i64 = 0 to i64
+            while pi < ps.length():
+                let pd as ptr[VarDeclData] = (deref ps[pi]).data to ptr[VarDeclData]
+                rec_sb.append("P " to cstr)
+                rec_sb.append((deref pd).name.data to cstr)
+                rec_sb.append("\nA " to cstr)
+                var wrote as bool = False
+                if (deref pd).type_annots != None to ptr[List[Option[ptr[TypeAnnotation]]]]:
+                    let al as ptr[List[Option[ptr[TypeAnnotation]]]] = (deref pd).type_annots
+                    if (deref al).length() > 0 to i64:
+                        let opt_a as Option[ptr[TypeAnnotation]] = (deref al)[0 to i64]
+                        let a_ref as ptr[OptionLayout] = (ref opt_a) to ptr[OptionLayout]
+                        if (deref a_ref).has_val == 1 to u8:
+                            let pa as ptr[TypeAnnotation] = (deref a_ref).val_ptr to ptr[TypeAnnotation]
+                            if pa != None to ptr[TypeAnnotation]:
+                                sema_annot_write(ref rec_sb, pa)
+                                wrote = True
+                if not wrote:
+                    rec_sb.append("-" to cstr)
+                rec_sb.append("\n" to cstr)
+                pi = pi + 1 to i64
+        elif dk == NodeType.StructDecl or dk == NodeType.EnumDecl or dk == NodeType.UnionDecl or dk == NodeType.InterfaceDecl or dk == NodeType.ImportDecl:
+            seq_sb.append_char(84 to u8)
+            let dsp as Span = node_span(dn)
+            let ttxt as String = sema_iface_decl_slice(content, dsp)
+            if ttxt.len == 0 to usize:
+                return String.make("" to cstr)
+            types_sb.append(ttxt.data to cstr)
+            types_sb.append("\n" to cstr)
+        else:
+            return String.make("" to cstr)
+        i = i + 1 to i64
+    var out_sb as StringBuilder = StringBuilder.make()
+    out_sb.append("NIZAMSIG1\nSEQ " to cstr)
+    let tags as String = seq_sb.to_string()
+    out_sb.append(tags.data to cstr)
+    out_sb.append("\nTYPES\n" to cstr)
+    let ttext as String = types_sb.to_string()
+    out_sb.append(ttext.data to cstr)
+    out_sb.append("ENDTYPES\n" to cstr)
+    let rtext as String = rec_sb.to_string()
+    out_sb.append(rtext.data to cstr)
+    out_sb.append("END\n" to cstr)
+    let text as String = out_sb.to_string()
+    // round-trip validation: reload and compare against the original decls
+    var vc as String = String.make("" to cstr)
+    var vl as ptr[Lowerer] = None to ptr[Lowerer]
+    let vroot as ptr[Node] = sema_sig_load(text, resolved_path, ref vc, ref vl)
+    if vroot == None to ptr[Node]:
+        return String.make("" to cstr)
+    let vdecls as List[ptr[Node]] = node_declarations(vroot)
+    if vdecls.length() != decls.length():
+        return String.make("" to cstr)
+    var vi as i64 = 0 to i64
+    while vi < decls.length():
+        let od as ptr[Node] = decls[vi]
+        let sd as ptr[Node] = vdecls[vi]
+        if node_kind(od) != node_kind(sd):
+            return String.make("" to cstr)
+        if node_kind(od) == NodeType.StructDecl:
+            if not sema_struct_layouts_match(od, sd):
+                return String.make("" to cstr)
+        if node_kind(od) == NodeType.FunDecl:
+            if strcmp(node_name(od).data to cstr, node_name(sd).data to cstr) != 0:
+                return String.make("" to cstr)
+            if node_params(od).length() != node_params(sd).length():
+                return String.make("" to cstr)
+        vi = vi + 1 to i64
+    return text
 
 
 fn read_file_to_str(path as cstr) as String:
@@ -1091,12 +1652,32 @@ struct Sema:
         // hash, parse that instead of the module source — parse+sema+
         // codegen drop to O(iface). See the block comment above
         // sema_iface_mode.
-        var used_stub as bool = False
         if sema_iface_mode:
+            sema_dbg("iface: mode ON")
+        else:
+            sema_dbg("iface: mode off")
+        var used_stub as bool = False
+        var sig_root as ptr[Node] = None to ptr[Node]
+        var sig_lowerer as ptr[Lowerer] = None to ptr[Lowerer]
+        var sig_content as String = String.make("" to cstr)
+        if sema_iface_mode:
+            let spath as String = sema_sig_path(content)
+            if spath.len > 0 to usize:
+                let stext as String = read_file_to_str(spath.data to cstr)
+                if stext.len > 0 to usize:
+                    sig_root = sema_sig_load(stext, resolved_path, ref sig_content, ref sig_lowerer)
+                spath.deinit()
+        if sig_root != None to ptr[Node]:
+            sema_dbg("iface: SIG HIT")
+            content.deinit()
+            content = sig_content
+            used_stub = True
+        if sema_iface_mode and sig_root == None to ptr[Node]:
             let ipath as String = sema_iface_path(content)
             if ipath.len > 0 to usize:
                 let icontent as String = read_file_to_str(ipath.data to cstr)
                 if icontent.len > 0 to usize:
+                    sema_dbg("iface: STUB HIT")
                     content.deinit()
                     content = icontent
                     used_stub = True
@@ -1106,13 +1687,19 @@ struct Sema:
 
         extern fn strstr(haystack as cstr, needle as cstr) as cstr
         var lowerer as ptr[Lowerer] = None to ptr[Lowerer]
-        if strstr(resolved_path.data to cstr, ".nz" to cstr) != None to cstr:
+        if sig_root != None to ptr[Node]:
+            lowerer = sig_lowerer
+        elif strstr(resolved_path.data to cstr, ".nz" to cstr) != None to cstr:
             lowerer = make_lowerer_from_cstr(content.data to cstr, resolved_path.data to cstr)
         else:
             lowerer = make_lowerer_mantiq_from_cstr(content.data to cstr, resolved_path.data to cstr)
         if (deref self).engine != None to ptr[DiagnosticEngine]:
             (deref (deref self).engine).register_source(resolved_path, content)
-        let root_ast as ptr[Node] = lowerer.lower_source()
+        var root_ast as ptr[Node] = None to ptr[Node]
+        if sig_root != None to ptr[Node]:
+            root_ast = sig_root
+        else:
+            root_ast = lowerer.lower_source()
         if root_ast == None to ptr[Node]:
             self.report_error_with_code("E0001" to cstr, String.make("compilation error in module" to cstr), resolved_path, node_span(node))
             content.deinit()
@@ -1163,6 +1750,7 @@ struct Sema:
         // load was itself served from a cached stub: its fns are already
         // externs, there is nothing left to strip.
         if sema_iface_mode and not used_stub:
+            sema_dbg("iface: generate")
             let iface_sb as StringBuilder = StringBuilder.make()
             var iface_ok as bool = True
             let iface_decls as List[ptr[Node]] = node_declarations(root_ast)
@@ -1176,7 +1764,7 @@ struct Sema:
                         // already an extern decl — copy verbatim
                         // (span rows are 0-based; sema_row_slice is 1-based)
                         let esp as Span = node_span(dn)
-                        let etxt as String = sema_row_slice(content, esp.start_row to i64 + 1, esp.end_row to i64 + 1)
+                        let etxt as String = sema_iface_decl_slice(content, esp)
                         if etxt.len == 0 to usize:
                             iface_ok = False
                         else:
@@ -1200,7 +1788,10 @@ struct Sema:
                         iface_ok = False
                     else:
                         let tsp as Span = node_span(dn)
-                        let ttxt as String = sema_row_slice(content, tsp.start_row to i64 + 1, tsp.end_row to i64 + 1)
+                        sema_dbg("iface: type decl span")
+                        sema_dbg_nat("start_row=", tsp.start_row to i64)
+                        sema_dbg_nat("end_row=", tsp.end_row to i64)
+                        let ttxt as String = sema_iface_decl_slice(content, tsp)
                         if ttxt.len == 0 to usize:
                             iface_ok = False
                         else:
@@ -1211,9 +1802,14 @@ struct Sema:
                     // classes and anything unusual — abort
                     iface_ok = False
                 idi = idi + 1 to i64
+            if not iface_ok:
+                sema_dbg("iface: iface_ok=0")
             if iface_ok:
+                sema_dbg("iface: iface_ok=1")
                 let iface_text as String = iface_sb.to_string()
                 if iface_text.len > 0 to usize:
+                    sema_dbg("iface: stub text:")
+                    sema_dbg(iface_text.data to cstr)
                     // validate the stub by re-parsing it, then check the
                     // parse preserved the module's declaration count and
                     // every struct's field layout (a truncated span slice
@@ -1223,6 +1819,8 @@ struct Sema:
                     var vok as bool = vroot != None to ptr[Node]
                     if vok:
                         let vdecls as List[ptr[Node]] = node_declarations(vroot)
+                        sema_dbg_nat("iface: vdecls=", vdecls.length())
+                        sema_dbg_nat("iface: idc=", idc)
                         if vdecls.length() != idc:
                             vok = False
                         else:
@@ -1231,12 +1829,17 @@ struct Sema:
                                 let sd as ptr[Node] = vdecls[vi]
                                 let od as ptr[Node] = iface_decls[vi]
                                 if node_kind(sd) == NodeType.StructDecl:
-                                    if node_kind(od) != NodeType.StructDecl or node_name(sd).data != node_name(od).data:
+                                    if node_kind(od) != NodeType.StructDecl or strcmp(node_name(sd).data to cstr, node_name(od).data to cstr) != 0:
                                         vok = False
+                                        sema_dbg("iface: struct name/kind mismatch")
                                     elif not sema_struct_layouts_match(od, sd):
                                         vok = False
+                                        sema_dbg("iface: struct layout mismatch")
                                 vi = vi + 1 to i64
+                    if not vok:
+                        sema_dbg("iface: vok=0")
                     if vok:
+                        sema_dbg("iface: vok=1")
                         extern fn fopen(path as cstr, mode as cstr) as ptr
                         extern fn fwrite(p as ptr, sz as usize, n as usize, f as ptr) as usize
                         extern fn fclose(f as ptr) as i32
@@ -1256,6 +1859,24 @@ struct Sema:
                             if wf != None to ptr:
                                 let _fw as usize = fwrite(iface_text.data, 1 to usize, iface_text.len, wf)
                                 let _fc as i32 = fclose(wf)
+                        let sig_text as String = sema_sig_build(iface_decls, content, resolved_path)
+                        if sig_text.len > 0 to usize:
+                            sema_dbg("iface: sig built")
+                            let sgpath as String = sema_sig_path(content)
+                            if sgpath.len > 0 to usize:
+                                var sf as ptr = fopen(sgpath.data to cstr, "wb" to cstr)
+                                if sf == None to ptr:
+                                    let sh as cstr = getenv("HOME" to cstr)
+                                    if sh != None to cstr:
+                                        let ssb as StringBuilder = StringBuilder.make()
+                                        ssb.append(sh)
+                                        ssb.append("/.cache/nizam" to cstr)
+                                        let sdir as String = ssb.to_string()
+                                        let _sm as i32 = sema_mkdir_p(sdir.data to cstr)
+                                        sf = fopen(sgpath.data to cstr, "wb" to cstr)
+                                if sf != None to ptr:
+                                    let _sfw as usize = fwrite(sig_text.data, 1 to usize, sig_text.len, sf)
+                                    let _sfc as i32 = fclose(sf)
 
         // Merge module declarations into root AST
         let root_prog as ptr[Node] = (deref self).root_ast

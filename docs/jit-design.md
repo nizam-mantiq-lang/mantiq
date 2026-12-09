@@ -283,8 +283,10 @@ Known gaps for Flutter-style UI hot reload (the target use case):
   (`extern` headers + verbatim type decls, content-hash-keyed) instead
   of the module source — lazy cross-module resolution (see TODO.md §2).
   The stub still goes through the lowerer per compile (~30-60µs/fn);
-  dropping to O(1) module loads wants symbol-level caching (synthesize
-  extern FunDecl nodes from serialized signatures).
+  O(1) module loads landed 2026-12-09 as the symbol-level signature
+  cache (`modsig_<hash>.sig` — synthesized extern FunDecl nodes from
+  serialized signatures, skipping tree-sitter+lowering for fn decls;
+  see TODO.md §2).
 - Struct-layout changes are hot-restart, not hot-reload (by-value
   aggregate ABI). DETECTED as of 2026-12-05: a REPL struct redefinition
   with a changed field layout now says so explicitly ("redefinition
