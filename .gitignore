@@ -41,3 +41,6 @@ dist/
 build/
 .mantiq_cache/
 graphify-out/
+!research/compilation-speed.md
+!research/backend-alternatives.md
+!research/incremental-builds.md
