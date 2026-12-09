@@ -37,7 +37,7 @@ ulimit -s unlimited 2>/dev/null || true
 # ── Single stage: old builder compiles the new sources -> fixed7 ──
 log "stage: builder=$BUILDER -> $BIN (runtime.c on link line, expected unpulled)"
 rm -f /tmp/*.ll /tmp/*.o /tmp/*.log 2>/dev/null
-timeout 7200 "$BUILDER" build src/main.nz -o "$BIN" --no-cache --lib-dir "$PWD" \
+timeout 7200 "$BUILDER" build src/main.nz -o "$BIN" --release --no-cache --lib-dir "$PWD" \
     > "$TOOLS/selfbuild50.log" 2>&1
 RC=$?
 echo "rc=$RC" >> "$TOOLS/selfbuild50.log"

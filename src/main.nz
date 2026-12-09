@@ -841,6 +841,7 @@ fn compile_source(
     target_str as cstr,
     perf as ptr[PerfState],
     is_debug as bool,
+    opt_release as bool,
     use_cache as bool,
     cache_dir as cstr,
     no_libc as bool,
@@ -1204,9 +1205,9 @@ fn compile_source(
         let extra_flags_str as String = extra_flags.to_string()
         let extra_flags_c as cstr = extra_flags_str.data to cstr
 
-        let opt_flag as cstr = if is_debug: "-O0 -g" to cstr else: "-O2 -fno-strict-aliasing" to cstr
-        let wasm_opt as cstr = if is_debug: "-O0 -g" to cstr else: "-Oz" to cstr
-        let py_opt as cstr = if is_debug: "-O0 -g" to cstr else: "-O2 -fno-strict-aliasing" to cstr
+        let opt_flag as cstr = if is_debug: "-O0 -g" to cstr else: (if opt_release: "-O2 -fno-strict-aliasing" to cstr else: "-O0" to cstr)
+        let wasm_opt as cstr = if is_debug: "-O0 -g" to cstr else: (if opt_release: "-Oz" to cstr else: "-O0" to cstr)
+        let py_opt as cstr = if is_debug: "-O0 -g" to cstr else: (if opt_release: "-O2 -fno-strict-aliasing" to cstr else: "-O0" to cstr)
 
         // Slice 44: prebuilt-object proxy — runtime.o is deleted; this
         // flag only selects tree_sitter_helper.o vs .c, so probe the
@@ -1285,10 +1286,13 @@ fn compile_source(
                 di = di + 1 to usize
                 d_argv[di] = "-g" to cstr
                 di = di + 1 to usize
-            else:
+            elif opt_release:
                 d_argv[di] = "-O2" to cstr
                 di = di + 1 to usize
                 d_argv[di] = "-fno-strict-aliasing" to cstr
+                di = di + 1 to usize
+            else:
+                d_argv[di] = "-O0" to cstr
                 di = di + 1 to usize
             d_argv[di] = "-ffunction-sections" to cstr
             di = di + 1 to usize
@@ -1334,10 +1338,13 @@ fn compile_source(
                 di = di + 1 to usize
                 d_argv[di] = "-g" to cstr
                 di = di + 1 to usize
-            else:
+            elif opt_release:
                 d_argv[di] = "-O2" to cstr
                 di = di + 1 to usize
                 d_argv[di] = "-fno-strict-aliasing" to cstr
+                di = di + 1 to usize
+            else:
+                d_argv[di] = "-O0" to cstr
                 di = di + 1 to usize
             d_argv[di] = ll_path
             di = di + 1 to usize
@@ -2520,6 +2527,7 @@ fn main(argc as i32, argv as ptr[cstr]) as i32:
             target_triple = "wasm32-wasi" to cstr
         var target_specified as bool = False
         var is_debug as bool = False
+        var opt_release as bool = False
         var use_cache as bool = True
         var cache_dir as cstr = ".mantiq_cache" to cstr
         var no_libc as bool = False
@@ -2563,7 +2571,7 @@ fn main(argc as i32, argv as ptr[cstr]) as i32:
             return 1 to i32
         var perf as PerfState = perf_init()
         perf.enabled = prof_flag
-        let ok as bool = compile_source(source_cstr, input_path, out_path, mode, target_triple, ref perf, is_debug, use_cache, cache_dir, no_libc)
+        let ok as bool = compile_source(source_cstr, input_path, out_path, mode, target_triple, ref perf, is_debug, opt_release, use_cache, cache_dir, no_libc)
         perf_print(ref perf)
         if ok:
             let _p7 as i32 = printf("Successfully compiled %s -> %s\n" to cstr, input_path, out_path)
@@ -2585,6 +2593,7 @@ fn main(argc as i32, argv as ptr[cstr]) as i32:
         if pointer_size() == 4 to usize:
             target_triple = "wasm32-wasi" to cstr
         var is_debug as bool = False
+        var opt_release as bool = False
         var use_cache as bool = True
         var cache_dir as cstr = ".mantiq_cache" to cstr
         var no_libc as bool = False
@@ -2599,8 +2608,10 @@ fn main(argc as i32, argv as ptr[cstr]) as i32:
                 r_arg_i = r_arg_i + 1 to i32
             elif strcmp(get_arg(argv, r_arg_i), "--debug" to cstr) == 0:
                 is_debug = True
+                opt_release = False
             elif strcmp(get_arg(argv, r_arg_i), "--release" to cstr) == 0:
                 is_debug = False
+                opt_release = True
             elif strcmp(get_arg(argv, r_arg_i), "--no-cache" to cstr) == 0:
                 use_cache = False
             elif strcmp(get_arg(argv, r_arg_i), "--cache-dir" to cstr) == 0 and r_arg_i + 1 to i32 < argc:
@@ -2627,7 +2638,7 @@ fn main(argc as i32, argv as ptr[cstr]) as i32:
             return 1 to i32
         var perf as PerfState = perf_init()
         perf.enabled = prof_flag
-        let ok as bool = compile_source(source_cstr, input_path, out_path, mode, target_triple, ref perf, is_debug, use_cache, cache_dir, no_libc)
+        let ok as bool = compile_source(source_cstr, input_path, out_path, mode, target_triple, ref perf, is_debug, opt_release, use_cache, cache_dir, no_libc)
         perf_print(ref perf)
         if ok:
             if strstr(target_triple, "wasm" to cstr) != None to cstr:

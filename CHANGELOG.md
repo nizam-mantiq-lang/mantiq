@@ -8,6 +8,13 @@ publishes the GitHub Release + apt repo).
 
 ## [Unreleased]
 
+### Changed — build modes
+
+- `nizam build` now defaults to `clang -O0` for development speed
+  (self-compile 109s → 44s, 2.5×). `--release` restores `-O2`/`-Oz`;
+  `--debug` is unchanged (`-O0 -g`). Release chain scripts are pinned
+  to `--release`, so release artifacts are unaffected.
+
 ### Added — JIT / REPL
 
 - Symbol-level signature cache for REPL module loads: `modsig_<hash>.sig`

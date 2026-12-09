@@ -54,13 +54,14 @@ build, including dev loops and the bootstrap chain.
 
 ## Phased plan (estimated cumulative wall time for self-compile)
 
-### S0 — Dev builds default to `-O0` (days, ~2× total)
-Make `nizam build` use `clang -O0` unless `--release`/`-O2` is requested
-(REPL already proved `-O0` is fine: J1a numbers). 109s → **~54s**
-(65s→9.4s backend). Keep `-O2` for release artifacts and the release
-chain; add a chain-stable dev-mode gate variant so both paths stay
-tested. Also swap `zig cc` for system `clang` where available (J1a
-measured ~130ms vs ~195–420ms per `.so`).
+### S0 — Dev builds default to `-O0` (LANDED 2026-12-09, measured ~2.5×)
+`nizam build` now defaults to `clang -O0`; `--release` restores
+`-O2`/`-Oz`, `--debug` keeps `-O0 -g`. Chain scripts
+(`chain_stable.sh`, `rtunlink_chain.sh`, `selfhost_chain.sh`,
+`selfhost_bootstrap.sh`) are pinned to `--release` so the release
+pipeline is unchanged. **Measured: 109s → 44s self-compile** (2.5×).
+The `zig cc`→system-clang preference is still open (J1a measured
+~130ms vs ~195–420ms per `.so`).
 
 ### S1 — Per-module objects + parallel backend (weeks, ~4–8× on -O2)
 Stop emitting one 13MB `.ll`: emit **one `.ll` per imported module** and
@@ -106,7 +107,7 @@ allocation pressure (leak-mode arena makes this cheap already).
 | Milestone | Wall time | vs today |
 |---|---|---|
 | Today (`-O2` everywhere) | 109s | 1× |
-| S0 `-O0` dev default | ~54s | 2× |
+| S0 `-O0` dev default (measured) | **44s** | **2.5×** |
 | S1 parallel `-O0` backend | ~45s | 2.4× |
 | S2 warm incremental (1 file changed) | **1–5s** | 20–100× |
 | S3 QBE backend (cold, optimized) | ~10–15s | 7–10× |

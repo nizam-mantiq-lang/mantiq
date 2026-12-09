@@ -21,7 +21,7 @@ for attempt in 1 2 3; do
     ulimit -s unlimited 2>/dev/null || true
     rm -rf "$ROOT/.mantiq_cache"
 
-    "$TOOLS/nizam-new" build src/main.nz -o "$TARGET" --no-cache --lib-dir "$PWD" \
+    "$TOOLS/nizam-new" build src/main.nz -o "$TARGET" --release --no-cache --lib-dir "$PWD" \
         >> "$LOG" 2>&1 &
     BUILDPID=$!
     # circuit-breaker: watch RSS, kill build at 1100 MB
