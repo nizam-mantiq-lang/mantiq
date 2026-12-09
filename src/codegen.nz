@@ -6717,7 +6717,7 @@ struct LLVMCodegen:
         if strcmp(op.data to cstr, "=" to cstr) == 0:
             if (node_inferred_type(right) == None to ptr[Type] or (deref (node_inferred_type(right))).kind == TypeKind.Any) and node_inferred_type(left) != None to ptr[Type]:
                 set_node_inferred_type(right, node_inferred_type(left))
-            let val_reg as ptr[u8] = self.emit_expr(right)
+            var val_reg as ptr[u8] = self.emit_expr(right)
             if node_kind(left) == NodeType.IndexExpr and self.node_index_collection_is_dict(left):
                 let d_slot as ptr[u8] = self.emit_dict_index_slot(left, True)
                 var d_vt as String = type_to_llvm(node_inferred_type(right))
@@ -6729,6 +6729,10 @@ struct LLVMCodegen:
                         let f_sub_nm as String = node_name(coll_sub)
                         if f_sub_nm.data != None to ptr[u8] and strcmp(f_sub_nm.data to cstr, "macros" to cstr) == 0:
                             d_vt = String.make("%MacroDef" to cstr)
+                if node_kind(right) == NodeType.StringLiteral and (strcmp(d_vt.data to cstr, "{ ptr, i64, i64 }" to cstr) == 0 or strcmp(d_vt.data to cstr, "{ ptr, i32, i32 }" to cstr) == 0):
+                    // same rodata-cstr -> owned-String conversion as
+                    // coerce_list_item; the slot outlives the literal
+                    val_reg = self.emit_string_owned_literal(right, val_reg, d_vt)
                 append_cstr(ref (deref self).main_out, "  store ")
                 append_str(ref (deref self).main_out, d_vt)
                 append_cstr(ref (deref self).main_out, " ")
@@ -8814,6 +8818,11 @@ struct LLVMCodegen:
                                 fa_v = self.emit_expr(fa_expr)
                                 fa_ll_str = type_to_llvm(node_inferred_type(fa_expr))
                                 fa_use_str = True
+                                if node_kind(fa_expr) == NodeType.StringLiteral and (strcmp(fa_ll_str.data to cstr, "{ ptr, i64, i64 }" to cstr) == 0 or strcmp(fa_ll_str.data to cstr, "{ ptr, i32, i32 }" to cstr) == 0):
+                                    // string-literal struct field: owned
+                                    // String, not the rodata cstr (same
+                                    // conversion as list/dict literals)
+                                    fa_v = self.emit_string_owned_literal(fa_expr, fa_v, fa_ll_str)
                                 if fa_ll_str.data != None to ptr[u8]:
                                     let fa_c as cstr = fa_ll_str.data to cstr
                                     if strcmp(fa_c, "{ ptr, ptr }" to cstr) == 0:
@@ -15722,14 +15731,9 @@ struct LLVMCodegen:
                 // read path wraps via wrap_string_literal_key — the write
                 // path never did, so Dict[String, _] literals were invalid
                 // IR even before this slice).
-                let k_is_st as bool = strcmp(k_type.data to cstr, "{ ptr, i64, i64 }" to cstr) == 0 or strcmp(k_type.data to cstr, "{ ptr, i32, i32 }" to cstr) == 0
-                if k_is_st and node_kind(key_node) == NodeType.StringLiteral:
-                    let k_wrapped as ptr[u8] = self.wrap_string_literal_key(key_node, key_real)
-                    key_real = k_wrapped
-                let v_is_st as bool = strcmp(v_type.data to cstr, "{ ptr, i64, i64 }" to cstr) == 0 or strcmp(v_type.data to cstr, "{ ptr, i32, i32 }" to cstr) == 0
-                if v_is_st and node_kind(val_node) == NodeType.StringLiteral:
-                    let v_wrapped as ptr[u8] = self.wrap_string_literal_key(val_node, val_real)
-                    val_real = v_wrapped
+                // String-literal keys/values are converted (and cloned)
+                // by coerce_list_item itself — a second wrap would store
+                // a String struct into a ptr slot.
                 let k_alloc as ptr[u8] = self.fresh_temp()
                 append_cstr(ref (deref self).main_out, "  ")
                 append_cstr(ref (deref self).main_out, k_alloc to cstr)
@@ -16172,7 +16176,11 @@ struct LLVMCodegen:
         // Yield label
         append_cstr(ref (deref self).main_out, yield_label to cstr)
         append_cstr(ref (deref self).main_out, ":\n")
-        let yielded_val as ptr[u8] = self.emit_expr(yield_node)
+        var yielded_val as ptr[u8] = self.emit_expr(yield_node)
+        if node_kind(yield_node) == NodeType.StringLiteral and (strcmp(yield_llvm_type.data to cstr, "{ ptr, i64, i64 }" to cstr) == 0 or strcmp(yield_llvm_type.data to cstr, "{ ptr, i32, i32 }" to cstr) == 0):
+            // string-literal yield into a String element buffer: owned
+            // copy, not the rodata cstr (same conversion as list literals)
+            yielded_val = self.emit_string_owned_literal(yield_node, yielded_val, yield_llvm_type)
 
         let cur_len_temp as ptr[u8] = self.fresh_temp()
         append_cstr(ref (deref self).main_out, "  ")
@@ -17171,7 +17179,10 @@ struct LLVMCodegen:
         var idx_emit as ptr[u8] = idx_val
         let is_str_idx_type as bool = strcmp(idx_type.data to cstr, "{ ptr, i64, i64 }") == 0 or strcmp(idx_type.data to cstr, "{ ptr, i32, i32 }") == 0
         if node_kind(index) == NodeType.StringLiteral and is_str_idx_type:
-            idx_emit = self.wrap_string_literal_key(index, idx_val)
+            if for_write:
+                idx_emit = self.emit_string_owned_literal(index, idx_val, idx_type)
+            else:
+                idx_emit = self.wrap_string_literal_key(index, idx_val)
         let d_key_size as i64 = self.dict_declared_key_size(collection)
         if strcmp(idx_type.data to cstr, "void" to cstr) == 0 or strcmp(idx_type.data to cstr, "{ ptr, ptr }" to cstr) == 0 or idx_type.len == 0 to usize:
             if d_key_size == 24 to i64 or d_key_size == 12 to i64:

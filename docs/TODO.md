@@ -169,6 +169,16 @@ diagnostics. Found via `probes/p33c.nz` and the self-JIT work.
   (one-line bodies, string-literal params, REPL blank absorb)
   all still pass.
 
+- [ ] **Member-access type inference hijacks some field names to String**
+  (found 2026-12-09, pre-existing): a struct field named `n` infers as
+  String on direct member access, while `x`/`y` infer correctly.
+  `Pt(n = 5)` then `print(p.n)` emits
+  `extractvalue { ptr, i64, i64 } <i64>` (invalid IR) — the MemberExpr
+  lookup in `src/typecheck.nz` (~2817) misses the field and falls back
+  to a String handle. Single-field structs and `Pt(n = 5, m = 7)` fail
+  identically; `Pt(x = 3, y = 4)` works. Distinct from the collection
+  string-literal family (those are now fixed).
+
 ## 2. JIT / hot-reload gaps (Flutter-style UI target)
 
 Documented in `docs/jit-design.md` (self-JIT addendum). In order:

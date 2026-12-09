@@ -22,6 +22,10 @@ publishes the GitHub Release + apt repo).
   insertvalue) instead of storing the raw rodata cstr pointer — previously
   invalid IR (`store { ptr, i64, i64 } <cstr>`) and would-have-aborted
   drop glue.
+- Dict literals with String keys/values, `d["k"] = "v"` index assignment,
+  list-comprehension string yields, and struct-literal String fields now
+  use the same owned-String conversion (dict-literal double-wrap and
+  raw-cstr value stores produced invalid IR).
 - REPL interface-stub generation: decl slices respect end-exclusive spans
   (structs no longer absorb the next fn's header) and struct-name
   validation compares contents, not data pointers.
