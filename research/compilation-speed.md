@@ -64,6 +64,23 @@ The `zig cc`→system-clang preference is still open (J1a measured
 ~130ms vs ~195–420ms per `.so`).
 
 ### S1 — Per-module objects + parallel backend (weeks, ~4–8× on -O2)
+**S1a landed behind `--per-module` (2026-12-10, opt-in):** one `.ll` per
+loaded module, cross-module fns as stub-declares (the batch analogue of
+`repl_stub_row`), per-unit object compiles, one link. Small multi-module
+programs verified byte-behavior-identical (`7` from `add(3,4)`).
+Per-unit isolation required resetting within `generate()`:
+`defined_functions`, `external_decls`, `defined_types`, output buffers,
+and string-literal interning (private `@.str.N` constants may repeat
+across units — named types are link-invisible). Runtime glue, global
+runtime inits, and the entry `main` are gated to the entry unit.
+**Known follow-up:** a top-level `public let` String constant in a
+non-entry unit (`version.nz`'s `NIZAM_VERSION`) still materializes an
+orphaned init instruction at top level in its unit — needs the same
+entry-unit gating on that init path before `--per-module` can become
+the default. `--per-module` on the compiler's own source also compiles
+slower today (~74s vs 44s single-unit) because the merged-root
+emission is repeated per unit; S1b (parallelism) and S2 (cache) are
+where its wins come from.
 Stop emitting one 13MB `.ll`: emit **one `.ll` per imported module** and
 compile them **in parallel** (N−1 cores), linking once at the end.
 `-O2` backend time 65s → ~8–12s on 8 cores; `-O0` ~2s. This is also the

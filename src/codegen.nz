@@ -5,7 +5,7 @@ from std.option import Empty, Option
 from std.string import String, StringBuilder
 
 from layout import Target
-from symbols import ImportKind, Node, NodeType, Symbol, SymbolKind, TypeAnnotation, node_access_modifier, node_alias, node_auto_drops, node_body, node_captured_vars, node_cond, node_declarations, node_else_branch, node_has_i64, node_i64_val, node_import_kind, node_imported_symbols, node_inferred_type, node_is_extern, node_is_float, node_is_gil_independent, node_is_mut, node_is_nogil, node_is_python_extern, node_is_variadic, node_is_vectorized, node_kind, node_left, node_module_name, node_name, node_name_ptr, node_op, node_op_ptr, node_params, node_python_module, node_return_names, node_return_type_annot, node_return_type_annots, node_right, node_span, node_str_val, node_str_val_ptr, node_target, node_then_branch, node_type_annots, node_val, set_node_inferred_type, set_node_name
+from symbols import ImportKind, Node, NodeType, Symbol, SymbolKind, TypeAnnotation, node_access_modifier, node_alias, node_auto_drops, node_body, node_captured_vars, node_cond, node_declarations, node_else_branch, node_file_path, node_has_i64, node_i64_val, node_import_kind, node_imported_symbols, node_inferred_type, node_is_extern, node_is_float, node_is_gil_independent, node_is_mut, node_is_nogil, node_is_python_extern, node_is_variadic, node_is_vectorized, node_kind, node_left, node_module_name, node_name, node_name_ptr, node_op, node_op_ptr, node_params, node_python_module, node_return_names, node_return_type_annot, node_return_type_annots, node_right, node_span, node_str_val, node_str_val_ptr, node_target, node_then_branch, node_type_annots, node_val, set_node_inferred_type, set_node_name
 from types import Type, TypeKind, make_ptr_type, make_struct_type, make_type
 
 
@@ -1301,6 +1301,31 @@ var repl_stub_row as i64 = 0 to i64
 
 fn set_repl_stub_row(v as i64):
     repl_stub_row = v
+
+
+// S1a (per-module objects): when non-empty, emit_fun_decl emits a declare
+// instead of a define for fns whose source file differs from
+// batch_stub_file — each imported module becomes its own .ll unit with
+// cross-module references resolved by declares (the batch analogue of
+// repl_stub_row). batch_entry_file gates the runtime glue to the entry
+// unit only.
+var batch_stub_file as String = String.make("" to cstr)
+var batch_entry_file as String = String.make("" to cstr)
+
+fn set_batch_stub_file(v as String):
+    batch_stub_file = v
+
+fn set_batch_entry_file(v as String):
+    batch_entry_file = v
+
+
+fn cg_dbg(msg as cstr):
+    extern fn getenv(name as cstr) as cstr
+    extern fn dprintf(fd as i32, format as cstr, ...) as i32
+    let d as cstr = getenv("NIZAM_IFACE_DEBUG" to cstr)
+    if d == None to cstr:
+        return
+    let _w as i32 = dprintf(2 to i32, "%s\n" to cstr, msg)
 
 
 struct LLVMCodegen:
@@ -3326,6 +3351,23 @@ struct LLVMCodegen:
     public fn generate(self as ptr[LLVMCodegen], root as ptr[Node]) as String:
         extern fn nizam_set_target_ptr_size(sz as i32)
         nizam_set_target_ptr_size((deref self).target.pointer_size to i32)
+        if batch_stub_file.len > 0 to usize:
+            // per-unit registries: a declare in one unit must not claim
+            // the name in another (the owning unit still defines it)
+            (deref self).defined_functions = Dict[String, bool]()
+            (deref self).external_decls = Dict[String, bool]()
+            (deref self).defined_types = Dict[String, bool]()
+            // per-unit output buffers: the previous unit's IR must not
+            // leak into this unit (duplicate type/fn definitions)
+            (deref self).main_out = StringBuilder.make()
+            (deref self).type_out = StringBuilder.make()
+            // per-unit literal interning: each unit defines the string
+            // literals its own code references (private constants)
+            (deref self).string_intern_ids = Dict[String, i32]()
+            (deref self).string_intern_lens = Dict[String, i64]()
+            (deref self).string_counter = 0 to i32
+            (deref self).outlined_out = StringBuilder.make()
+            (deref self).metadata_out = StringBuilder.make()
         set_dict_bool(ref (deref self).external_decls, String.make("malloc" to cstr), True)
         set_dict_bool(ref (deref self).external_decls, String.make("free" to cstr), True)
         set_dict_bool(ref (deref self).external_decls, String.make("mantiq_free" to cstr), True)
@@ -3660,7 +3702,8 @@ struct LLVMCodegen:
         // collections/allocator/drop-glue C-runtime symbol the program did
         // not already define (via imported std.mem etc.), so runtime.c is
         // no longer a link-time dependency for this scope.
-        self.emit_rt_glue_bodies(ref out)
+        if batch_stub_file.len == 0 to usize or strcmp(batch_stub_file.data to cstr, batch_entry_file.data to cstr) == 0:
+            self.emit_rt_glue_bodies(ref out)
         let assembled as String = out.to_string()
         let filtered as String = __cg_filter_declares(assembled)
         return filtered
@@ -3950,6 +3993,12 @@ struct LLVMCodegen:
                     if init_node != None to ptr[Node] and not (deref self).global_init_exprs.has(v_name):
                         let ik_g as NodeType = node_kind(init_node)
                         let is_cstr_lit as bool = ik_g == NodeType.StringLiteral and strcmp(v_type.data to cstr, "ptr" to cstr) == 0
+                        // batch per-module: a String literal global's
+                        // materialization must happen in the ENTRY unit
+                        // (main's init block), not at top level here
+                        if batch_stub_file.len > 0 to usize and ik_g == NodeType.StringLiteral and strcmp(v_type.data to cstr, "ptr" to cstr) != 0 and strcmp(v_type.data to cstr, "String" to cstr) != 0:
+                            if strcmp(batch_stub_file.data to cstr, batch_entry_file.data to cstr) != 0:
+                                continue
                         // REPL whole-accum recompiles re-walk PRIOR
                         // snippets' globals — their runtime inits already
                         // executed when their own snippet ran, and the
@@ -4170,6 +4219,8 @@ struct LLVMCodegen:
     // initialized at the top of main, params, returns. Mirrors the
     // emit_return materialization.
     public fn materialize_string_struct(self as ptr[LLVMCodegen], lit_node as ptr[Node], val_reg as ptr[u8]) as ptr[u8]:
+        cg_dbg("materialize_string_struct")
+        cg_dbg(batch_stub_file.data to cstr)
         let s_sp as ptr[String] = node_str_val_ptr(lit_node)
         var raw_len as i64 = 0 to i64
         if (s_sp to ptr[u8]) != (None to ptr[u8]):
@@ -4401,6 +4452,9 @@ struct LLVMCodegen:
         set_dict_bool(ref (deref self).defined_functions, name, True)
         self.clear_statement_temps()
         var is_main as bool = strcmp(name.data to cstr, "main" to cstr) == 0
+        if is_main and batch_stub_file.len > 0 to usize and strcmp(batch_stub_file.data to cstr, batch_entry_file.data to cstr) != 0:
+            // the program entry point lives only in the entry unit
+            return
         if is_main and strcmp(ret_type.data to cstr, "void" to cstr) == 0:
             ret_type = String.make("i32" to cstr)
         let has_return as bool = str_eq(ret_type, String.make("void" to cstr)) == False
@@ -4483,9 +4537,19 @@ struct LLVMCodegen:
         // resolving through the chain — same binding as the re-emitted
         // dead copies this replaces. user main is never stubbed (the
         // synthetic-main/global-init paths key on it).
+        var stub_by_rows as bool = False
         if repl_stub_row > 0 and not is_main:
             let st_span as Span = node_span(node)
             if st_span.start_row < repl_stub_row:
+                stub_by_rows = True
+        var stub_by_file as bool = False
+        if batch_stub_file.len > 0 to usize and not is_main:
+            let bf_path as String = node_file_path(node, ref batch_stub_file)
+            if strcmp(bf_path.data to cstr, batch_stub_file.data to cstr) != 0:
+                cg_dbg(bf_path.data to cstr)
+                cg_dbg(batch_stub_file.data to cstr)
+                stub_by_file = True
+        if stub_by_rows or stub_by_file:
                 if not (deref self).external_decls.has(name):
                     set_dict_bool(ref (deref self).external_decls, name, True)
                     append_cstr(ref (deref self).type_out, "declare ")
@@ -4617,7 +4681,7 @@ struct LLVMCodegen:
         // are runtime-initialized here, at the top of main, before any
         // body code reads them (aggregate globals otherwise read back
         // zeroinit).
-        if is_main:
+        if is_main and (batch_stub_file.len == 0 to usize or strcmp(batch_stub_file.data to cstr, batch_entry_file.data to cstr) == 0):
             self.emit_global_runtime_inits()
         if body != None to ptr[Node]:
             self.emit_node(body)
@@ -18247,7 +18311,15 @@ struct LLVMCodegen:
         append_str(ref tem_k, name)
         let tem_ks as String = tem_k.to_string()
         tem_k.deinit()
-        if not (deref self).type_aliases.has(tem_ks):
+        if batch_stub_file.len > 0 to usize:
+            // per-unit dedup via defined_types (reset per unit): the
+            // shared __temit_ marker would suppress this unit's layout,
+            // while always-emitting duplicates same-name decls
+            if not (deref self).defined_types.has(tem_ks):
+                set_dict_bool(ref (deref self).defined_types, tem_ks, True)
+                self.emit_struct_fields(node, name)
+                set_dict_str(ref (deref self).type_aliases, tem_ks, String.make("1" to cstr))
+        elif not (deref self).type_aliases.has(tem_ks):
             set_dict_str(ref (deref self).type_aliases, tem_ks, String.make("1" to cstr))
             self.emit_struct_fields(node, name)
         self.emit_struct_methods(node)
@@ -18257,6 +18329,15 @@ struct LLVMCodegen:
         extern fn strcmp(s1 as cstr, s2 as cstr) as i32
         extern fn strncmp(s1 as cstr, s2 as cstr, n as usize) as i32
 
+        if batch_stub_file.len > 0 to usize:
+            // drop glue is a function definition: define it only in the
+            // struct's own unit, declare it elsewhere (link resolves it)
+            let dg_path as String = node_file_path(node, ref batch_stub_file)
+            if strcmp(dg_path.data to cstr, batch_stub_file.data to cstr) != 0:
+                append_cstr(ref (deref self).type_out, "declare void @__nizam_drop_")
+                append_str(ref (deref self).type_out, name)
+                append_cstr(ref (deref self).type_out, "(ptr)\n")
+                return
         let n_cstr as cstr = name.data to cstr
         if strcmp(n_cstr, "String" to cstr) == 0 or strcmp(n_cstr, "StringBuilder" to cstr) == 0 or strcmp(n_cstr, "List" to cstr) == 0 or strcmp(n_cstr, "Dict" to cstr) == 0:
             return

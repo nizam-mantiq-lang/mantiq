@@ -13,7 +13,7 @@ import borrowck
 from borrowck import BorrowChecker
 from cfg import CFGAnalyzer
 import codegen
-from codegen import LLVMCodegen, get_repl_pending_stmts, set_repl_extern_globals, set_repl_mode, set_repl_pending_stmts, set_repl_stmt_min_row, set_repl_stub_row
+from codegen import LLVMCodegen, get_repl_pending_stmts, set_repl_extern_globals, set_repl_mode, set_batch_entry_file, set_batch_stub_file, set_repl_pending_stmts, set_repl_stmt_min_row, set_repl_stub_row
 from dce import DeadCodeEliminator
 from error import DiagnosticEngine
 from fmt import fmt_transform
@@ -833,6 +833,202 @@ fn auto_import_collections(root as ptr[Node]):
     set_node_declarations(root, decls)
 
 
+// S1a: per-module IR units + per-unit objects + one link. Each loaded
+// module is emitted as its own .ll (cross-module fns become declares via
+// batch_stub_file), compiled to .o, and all objects are linked with the
+// same argv shape as the single-unit native path. The runtime glue is
+// emitted only in the entry unit. Sequential per-unit compiles for now;
+// the parallel pool and the content-hash cache are S1b/S2.
+fn pm_dbg(msg as cstr):
+    extern fn getenv(name as cstr) as cstr
+    extern fn dprintf(fd as i32, format as cstr, ...) as i32
+    let d as cstr = getenv("NIZAM_IFACE_DEBUG" to cstr)
+    if d == None to cstr:
+        return
+    let _w as i32 = dprintf(2 to i32, "%s\n" to cstr, msg)
+
+
+fn compile_per_module(
+    cg as ptr[LLVMCodegen],
+    root as ptr[Node],
+    sema as ptr[Sema],
+    input_path as cstr,
+    out_file as cstr,
+    target as ptr[Target],
+    is_debug as bool,
+    opt_release as bool,
+    lib_dir as cstr,
+) as bool:
+    var unit_files as List[String] = List[String]()
+    unit_files.append(String.make(input_path))
+    let mod_paths as List[String] = (deref sema).loaded_module_paths
+    var mi as i64 = 0 to i64
+    while mi < mod_paths.length():
+        // dedup by path: loaded_module_paths repeats modules (and the
+        // entry file itself), which would duplicate the runtime glue
+        let cand as String = mod_paths[mi]
+        var seen as bool = False
+        var si as i64 = 0 to i64
+        while si < unit_files.length() and not seen:
+            if strcmp(unit_files[si].data to cstr, cand.data to cstr) == 0:
+                seen = True
+            si = si + 1 to i64
+        if not seen:
+            unit_files.append(cand)
+        mi = mi + 1 to i64
+    var obj_paths as List[String] = List[String]()
+    var ui as i64 = 0 to i64
+    var ok as bool = True
+    while ui < unit_files.length() and ok:
+        let uf as String = unit_files[ui]
+        set_batch_stub_file(uf)
+        set_batch_entry_file(String.make(input_path))
+        pm_dbg(uf.data to cstr)
+        let unit_ir as String = (deref cg).generate(root)
+        let ll_sb as StringBuilder = StringBuilder.make()
+        ll_sb.append(out_file)
+        ll_sb.append(".u" to cstr)
+        extern fn sprintf(str as ptr[u8], format as cstr, ...) as i32
+        let idx_buf as ptr[u8] = malloc(16 to usize) to ptr[u8]
+        let _si as i32 = sprintf(idx_buf, "%ld" to cstr, ui)
+        ll_sb.append(idx_buf to cstr)
+        ll_sb.append(".ll" to cstr)
+        let u_ll as String = ll_sb.to_string()
+        let f_ll as ptr = fopen(u_ll.data to cstr, "wb" to cstr)
+        if f_ll == None to ptr:
+            return False
+        let _fw as usize = fwrite(unit_ir.data, 1 to usize, unit_ir.len, f_ll)
+        let _fc as i32 = fclose(f_ll)
+        let o_sb as StringBuilder = StringBuilder.make()
+        o_sb.append(out_file)
+        o_sb.append(".u" to cstr)
+        o_sb.append(idx_buf to cstr)
+        o_sb.append(".o" to cstr)
+        let u_o as String = o_sb.to_string()
+        free(idx_buf to ptr)
+        let c_argv as ptr[cstr] = malloc(16 to usize * 8 to usize) to ptr[cstr]
+        var ci as usize = 0 to usize
+        c_argv[ci] = "zig" to cstr
+        ci = ci + 1 to usize
+        c_argv[ci] = "cc" to cstr
+        ci = ci + 1 to usize
+        if is_debug:
+            c_argv[ci] = "-O0" to cstr
+            ci = ci + 1 to usize
+            c_argv[ci] = "-g" to cstr
+            ci = ci + 1 to usize
+        elif opt_release:
+            c_argv[ci] = "-O2" to cstr
+            ci = ci + 1 to usize
+            c_argv[ci] = "-fno-strict-aliasing" to cstr
+            ci = ci + 1 to usize
+        else:
+            c_argv[ci] = "-O0" to cstr
+            ci = ci + 1 to usize
+        c_argv[ci] = "-c" to cstr
+        ci = ci + 1 to usize
+        c_argv[ci] = u_ll.data to cstr
+        ci = ci + 1 to usize
+        c_argv[ci] = "-o" to cstr
+        ci = ci + 1 to usize
+        c_argv[ci] = u_o.data to cstr
+        ci = ci + 1 to usize
+        c_argv[ci] = None to cstr
+        let rc as i32 = mantiq_run_command_direct(c_argv)
+        free(c_argv to ptr)
+        if rc != 0:
+            ok = False
+        else:
+            obj_paths.append(u_o)
+        ui = ui + 1 to i64
+    set_batch_stub_file(String.make("" to cstr))
+    if not ok:
+        return False
+    let d_argv as ptr[cstr] = malloc(128 to usize * 8 to usize) to ptr[cstr]
+    var di as usize = 0 to usize
+    d_argv[di] = "zig" to cstr
+    di = di + 1 to usize
+    d_argv[di] = "cc" to cstr
+    di = di + 1 to usize
+    if is_debug:
+        d_argv[di] = "-O0" to cstr
+        di = di + 1 to usize
+        d_argv[di] = "-g" to cstr
+        di = di + 1 to usize
+    elif opt_release:
+        d_argv[di] = "-O2" to cstr
+        di = di + 1 to usize
+        d_argv[di] = "-fno-strict-aliasing" to cstr
+        di = di + 1 to usize
+    else:
+        d_argv[di] = "-O0" to cstr
+        di = di + 1 to usize
+    var oi as i64 = 0 to i64
+    while oi < obj_paths.length():
+        d_argv[di] = obj_paths[oi].data to cstr
+        di = di + 1 to usize
+        oi = oi + 1 to i64
+    if lib_dir != None to cstr:
+        let l_sb as StringBuilder = StringBuilder.make()
+        l_sb.append("-L" to cstr)
+        l_sb.append(lib_dir)
+        let l_str as String = l_sb.to_string()
+        d_argv[di] = l_str.data to cstr
+        di = di + 1 to usize
+    else:
+        d_argv[di] = "-L." to cstr
+        di = di + 1 to usize
+    d_argv[di] = "-ltree-sitter-mantiq" to cstr
+    di = di + 1 to usize
+    if lib_dir != None to cstr:
+        let ts_sb as StringBuilder = StringBuilder.make()
+        ts_sb.append(lib_dir)
+        ts_sb.append("/tree_sitter_helper.o" to cstr)
+        let ts_str as String = ts_sb.to_string()
+        d_argv[di] = ts_str.data to cstr
+        di = di + 1 to usize
+        let rp_sb as StringBuilder = StringBuilder.make()
+        rp_sb.append("-Wl,-rpath," to cstr)
+        rp_sb.append(lib_dir)
+        let rp_str as String = rp_sb.to_string()
+        d_argv[di] = rp_str.data to cstr
+        di = di + 1 to usize
+    else:
+        if access("tree_sitter_helper.o" to cstr, 0 to i32) == 0 to i32:
+            d_argv[di] = "tree_sitter_helper.o" to cstr
+            di = di + 1 to usize
+        elif access("stage3/tree_sitter_helper.o" to cstr, 0 to i32) == 0 to i32:
+            d_argv[di] = "stage3/tree_sitter_helper.o" to cstr
+            di = di + 1 to usize
+        else:
+            d_argv[di] = "tree_sitter_helper.c" to cstr
+            di = di + 1 to usize
+        d_argv[di] = "-Wl,-rpath,'$ORIGIN'" to cstr
+        di = di + 1 to usize
+    d_argv[di] = "-o" to cstr
+    di = di + 1 to usize
+    d_argv[di] = out_file
+    di = di + 1 to usize
+    d_argv[di] = "-lm" to cstr
+    di = di + 1 to usize
+    let lt_count as i64 = (deref sema).link_targets.length()
+    var lti as i64 = 0 to i64
+    while lti < lt_count:
+        let lt_name as String = (deref sema).link_targets[lti]
+        if strcmp(lt_name.data to cstr, "m" to cstr) != 0:
+            let l_sb as StringBuilder = StringBuilder.make()
+            l_sb.append("-l" to cstr)
+            l_sb.append(lt_name.data to cstr)
+            let l_str as String = l_sb.to_string()
+            d_argv[di] = l_str.data to cstr
+            di = di + 1 to usize
+        lti = lti + 1 to i64
+    d_argv[di] = None to cstr
+    let res as i32 = mantiq_run_command_direct(d_argv)
+    free(d_argv to ptr)
+    return res == 0
+
+
 fn compile_source(
     source_cstr as cstr,
     path_cstr as cstr,
@@ -842,6 +1038,7 @@ fn compile_source(
     perf as ptr[PerfState],
     is_debug as bool,
     opt_release as bool,
+    per_module as bool,
     use_cache as bool,
     cache_dir as cstr,
     no_libc as bool,
@@ -1056,6 +1253,8 @@ fn compile_source(
         (deref cg).python_ext_module_name = get_module_name_from_path(out_file)
     (deref cg).populate_auto_drops_from_borrowck((deref bc).auto_drops)
     (deref cg).populate_divergent_vars((deref cfg_an).divergent_vars)
+    if per_module and not target.is_wasm() and not target.is_python_ext():
+        return compile_per_module(cg, root, sema, path_cstr, out_file, (deref cg).target, is_debug, opt_release, compiler_lib_dir())
     let ir_str as String = (deref cg).generate(root)
     perf_end(perf, "codegen", t4)
 
@@ -2078,7 +2277,7 @@ fn start_repl(
             let _so as i32 = sprintf(out_buf, "/tmp/nizam_repl_%d_%d" to cstr, pidv, snip_no)
         var perf as PerfState = perf_init()
         perf.enabled = prof_flag
-        let ok as bool = compile_source(work_buf to cstr, repl_path, out_buf to cstr, default_mode, "x86_64-unknown-linux-gnu" to cstr, ref perf, False, False, "/tmp" to cstr, False)
+        let ok as bool = compile_source(work_buf to cstr, repl_path, out_buf to cstr, default_mode, "x86_64-unknown-linux-gnu" to cstr, ref perf, False, False, False, "/tmp" to cstr, False)
         if ok:
             if exec_live and get_repl_pending_stmts() == 1 to i32:
                 // hand the .so to the executor, then read its result
@@ -2120,7 +2319,7 @@ fn start_repl(
                     repl_soshared = False
                     set_repl_extern_globals(False)
                     set_repl_stub_row(0)
-                    let ok2 as bool = compile_source(work_buf to cstr, repl_path, out_buf to cstr, default_mode, "x86_64-unknown-linux-gnu" to cstr, ref perf, False, False, "/tmp" to cstr, False)
+                    let ok2 as bool = compile_source(work_buf to cstr, repl_path, out_buf to cstr, default_mode, "x86_64-unknown-linux-gnu" to cstr, ref perf, False, False, False, "/tmp" to cstr, False)
                     if ok2:
                         var nl_f as usize = 0 to usize
                         while nl_f < snip_len:
@@ -2528,6 +2727,7 @@ fn main(argc as i32, argv as ptr[cstr]) as i32:
         var target_specified as bool = False
         var is_debug as bool = False
         var opt_release as bool = False
+        var per_module as bool = False
         var use_cache as bool = True
         var cache_dir as cstr = ".mantiq_cache" to cstr
         var no_libc as bool = False
@@ -2547,8 +2747,12 @@ fn main(argc as i32, argv as ptr[cstr]) as i32:
                 arg_i = arg_i + 1 to i32
             elif strcmp(get_arg(argv, arg_i), "--debug" to cstr) == 0:
                 is_debug = True
+                opt_release = False
             elif strcmp(get_arg(argv, arg_i), "--release" to cstr) == 0:
                 is_debug = False
+                opt_release = True
+            elif strcmp(get_arg(argv, arg_i), "--per-module" to cstr) == 0:
+                per_module = True
             elif strcmp(get_arg(argv, arg_i), "--no-cache" to cstr) == 0:
                 use_cache = False
             elif strcmp(get_arg(argv, arg_i), "--cache-dir" to cstr) == 0 and arg_i + 1 to i32 < argc:
@@ -2571,7 +2775,7 @@ fn main(argc as i32, argv as ptr[cstr]) as i32:
             return 1 to i32
         var perf as PerfState = perf_init()
         perf.enabled = prof_flag
-        let ok as bool = compile_source(source_cstr, input_path, out_path, mode, target_triple, ref perf, is_debug, opt_release, use_cache, cache_dir, no_libc)
+        let ok as bool = compile_source(source_cstr, input_path, out_path, mode, target_triple, ref perf, is_debug, opt_release, per_module, use_cache, cache_dir, no_libc)
         perf_print(ref perf)
         if ok:
             let _p7 as i32 = printf("Successfully compiled %s -> %s\n" to cstr, input_path, out_path)
@@ -2594,6 +2798,7 @@ fn main(argc as i32, argv as ptr[cstr]) as i32:
             target_triple = "wasm32-wasi" to cstr
         var is_debug as bool = False
         var opt_release as bool = False
+        var per_module as bool = False
         var use_cache as bool = True
         var cache_dir as cstr = ".mantiq_cache" to cstr
         var no_libc as bool = False
@@ -2612,6 +2817,8 @@ fn main(argc as i32, argv as ptr[cstr]) as i32:
             elif strcmp(get_arg(argv, r_arg_i), "--release" to cstr) == 0:
                 is_debug = False
                 opt_release = True
+            elif strcmp(get_arg(argv, r_arg_i), "--per-module" to cstr) == 0:
+                per_module = True
             elif strcmp(get_arg(argv, r_arg_i), "--no-cache" to cstr) == 0:
                 use_cache = False
             elif strcmp(get_arg(argv, r_arg_i), "--cache-dir" to cstr) == 0 and r_arg_i + 1 to i32 < argc:
@@ -2638,7 +2845,7 @@ fn main(argc as i32, argv as ptr[cstr]) as i32:
             return 1 to i32
         var perf as PerfState = perf_init()
         perf.enabled = prof_flag
-        let ok as bool = compile_source(source_cstr, input_path, out_path, mode, target_triple, ref perf, is_debug, opt_release, use_cache, cache_dir, no_libc)
+        let ok as bool = compile_source(source_cstr, input_path, out_path, mode, target_triple, ref perf, is_debug, opt_release, per_module, use_cache, cache_dir, no_libc)
         perf_print(ref perf)
         if ok:
             if strstr(target_triple, "wasm" to cstr) != None to cstr:
