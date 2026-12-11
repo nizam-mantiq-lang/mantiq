@@ -839,13 +839,6 @@ fn auto_import_collections(root as ptr[Node]):
 // same argv shape as the single-unit native path. The runtime glue is
 // emitted only in the entry unit. Sequential per-unit compiles for now;
 // the parallel pool and the content-hash cache are S1b/S2.
-fn pm_dbg(msg as cstr):
-    extern fn getenv(name as cstr) as cstr
-    extern fn dprintf(fd as i32, format as cstr, ...) as i32
-    let d as cstr = getenv("NIZAM_IFACE_DEBUG" to cstr)
-    if d == None to cstr:
-        return
-    let _w as i32 = dprintf(2 to i32, "%s\n" to cstr, msg)
 
 
 fn compile_per_module(
@@ -883,7 +876,6 @@ fn compile_per_module(
         let uf as String = unit_files[ui]
         set_batch_stub_file(uf)
         set_batch_entry_file(String.make(input_path))
-        pm_dbg(uf.data to cstr)
         let unit_ir as String = (deref cg).generate(root)
         let ll_sb as StringBuilder = StringBuilder.make()
         ll_sb.append(out_file)

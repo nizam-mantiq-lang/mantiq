@@ -1311,6 +1311,8 @@ fn set_repl_stub_row(v as i64):
 // unit only.
 var batch_stub_file as String = String.make("" to cstr)
 var batch_entry_file as String = String.make("" to cstr)
+// cross-unit drop-glue dedup uses type_aliases with "__batch_drop_<name>"
+// keys — type_aliases persists across units (NOT reset in generate())
 
 fn set_batch_stub_file(v as String):
     batch_stub_file = v
@@ -2289,6 +2291,36 @@ struct LLVMCodegen:
         self.register_field_idx("Dict" to cstr, "capacity" to cstr, 2 to i32)
 
     public fn rt_body_missing(self as ptr[LLVMCodegen], needle as cstr) as i32:
+        // batch per-module: the needle names a runtime fn — if the program
+        // itself defines it (std.mem's mantiq_malloc etc.), the glue must
+        // NOT be emitted (duplicate symbol at link)
+        if batch_stub_file.len > 0 to usize:
+            // extract the fn name from the needle ("define ... @name(...")
+            // and check whether the program defines it (std.mem's
+            // mantiq_malloc etc.) — if so, the glue must NOT be emitted
+            let nd_str as String = String.make(needle)
+            var at_idx as i64 = -1 to i64
+            var par_idx as i64 = -1 to i64
+            var ni as i64 = 0 to i64
+            while ni < nd_str.len:
+                let ch as u8 = nd_str.data[ni]
+                if ch == 64 to u8 and at_idx < 0 to i64:
+                    at_idx = ni
+                if ch == 40 to u8 and at_idx >= 0 to i64:
+                    par_idx = ni
+                    break
+                ni = ni + 1 to i64
+            if at_idx >= 0 to i64 and par_idx > at_idx + 1 to i64:
+                let fn_nm as StringBuilder = StringBuilder.make()
+                var ci as i64 = at_idx + 1 to i64
+                while ci < par_idx:
+                    fn_nm.append_char(nd_str.data[ci])
+                    ci = ci + 1 to i64
+                let fn_s as String = fn_nm.to_string()
+                if (deref self).defined_functions.has(fn_s):
+                    return 0
+                if (deref self).program_functions.has(fn_s):
+                    return 0
         if __cg_stream_has_def(ref (deref self).type_out, needle) != 0 to i32:
             return 0
         if __cg_stream_has_def(ref (deref self).main_out, needle) != 0 to i32:
@@ -3950,6 +3982,7 @@ struct LLVMCodegen:
                                 break
                             scan_i = scan_i + 1 to usize
                         (deref self).main_out.len = saved_glen
+                        (deref self).main_out.buffer[saved_glen] = 0 to u8
                         if found_str and strcmp(v_type.data to cstr, "ptr" to cstr) == 0:
                             init_val = str_init
                         else:
@@ -4219,8 +4252,6 @@ struct LLVMCodegen:
     // initialized at the top of main, params, returns. Mirrors the
     // emit_return materialization.
     public fn materialize_string_struct(self as ptr[LLVMCodegen], lit_node as ptr[Node], val_reg as ptr[u8]) as ptr[u8]:
-        cg_dbg("materialize_string_struct")
-        cg_dbg(batch_stub_file.data to cstr)
         let s_sp as ptr[String] = node_str_val_ptr(lit_node)
         var raw_len as i64 = 0 to i64
         if (s_sp to ptr[u8]) != (None to ptr[u8]):
@@ -4546,8 +4577,6 @@ struct LLVMCodegen:
         if batch_stub_file.len > 0 to usize and not is_main:
             let bf_path as String = node_file_path(node, ref batch_stub_file)
             if strcmp(bf_path.data to cstr, batch_stub_file.data to cstr) != 0:
-                cg_dbg(bf_path.data to cstr)
-                cg_dbg(batch_stub_file.data to cstr)
                 stub_by_file = True
         if stub_by_rows or stub_by_file:
                 if not (deref self).external_decls.has(name):
@@ -5089,6 +5118,12 @@ struct LLVMCodegen:
         if init_node != None to ptr[Node]:
             if (node_inferred_type(init_node) == None to ptr[Type] or (deref (node_inferred_type(init_node))).kind == TypeKind.Any) and node_inferred_type(node) != None to ptr[Type]:
                 set_node_inferred_type(init_node, node_inferred_type(node))
+            // NOTE: no batch gate here — module-level globals are handled
+            // inline in emit_program and never reach emit_var_decl, so this
+            // path is function-locals only. A previous batch early-return
+            // here skipped EVERY local initializer in non-entry units
+            // (allocas emitted, inits dropped) — silently corrupting all
+            // imported-module code.
             let val_reg as ptr[u8] = self.emit_expr(init_node)
             if node_kind(init_node) == NodeType.ClosureExpr and (name_ptr to ptr[u8]) != (None to ptr[u8]) and (deref name_ptr).data != None:
                 // Slice 32: record the closure's LLVM param types for this
@@ -18330,14 +18365,19 @@ struct LLVMCodegen:
         extern fn strncmp(s1 as cstr, s2 as cstr, n as usize) as i32
 
         if batch_stub_file.len > 0 to usize:
-            // drop glue is a function definition: define it only in the
-            // struct's own unit, declare it elsewhere (link resolves it)
-            let dg_path as String = node_file_path(node, ref batch_stub_file)
-            if strcmp(dg_path.data to cstr, batch_stub_file.data to cstr) != 0:
+            // drop glue is a function definition: define it in exactly ONE
+            // unit (the first to reach it), declare it in the rest
+            let dg_key as StringBuilder = StringBuilder.make()
+            append_cstr(ref dg_key, "__batch_drop_" to cstr)
+            append_str(ref dg_key, name)
+            let dg_ks as String = dg_key.to_string()
+            dg_key.deinit()
+            if (deref self).type_aliases.has(dg_ks):
                 append_cstr(ref (deref self).type_out, "declare void @__nizam_drop_")
                 append_str(ref (deref self).type_out, name)
                 append_cstr(ref (deref self).type_out, "(ptr)\n")
                 return
+            set_dict_str(ref (deref self).type_aliases, dg_ks, dg_ks)
         let n_cstr as cstr = name.data to cstr
         if strcmp(n_cstr, "String" to cstr) == 0 or strcmp(n_cstr, "StringBuilder" to cstr) == 0 or strcmp(n_cstr, "List" to cstr) == 0 or strcmp(n_cstr, "Dict" to cstr) == 0:
             return
