@@ -73,13 +73,23 @@ Per-unit isolation required resetting within `generate()`:
 and string-literal interning (private `@.str.N` constants may repeat
 across units — named types are link-invisible). Runtime glue, global
 runtime inits, and the entry `main` are gated to the entry unit.
-**Known follow-up:** a top-level `public let` String constant in a
-non-entry unit (`version.nz`'s `NIZAM_VERSION`) still materializes an
-orphaned init instruction at top level in its unit — needs the same
-entry-unit gating on that init path before `--per-module` can become
-the default. `--per-module` on the compiler's own source also compiles
-slower today (~74s vs 44s single-unit) because the merged-root
-emission is repeated per unit; S1b (parallelism) and S2 (cache) are
+**S1a complete (2026-12-11, `e636d28`):** `--per-module` self-compiles
+the compiler and the resulting binary is correct. Four fixes were
+needed: (1) drop glue re-defined per unit — dedup now keys off
+`type_aliases` (persists across units), non-first units emit declares;
+(2) runtime glue (`mantiq_malloc` etc.) collided with std.mem's own
+definitions — `rt_body_missing` now skips glue fns the program itself
+defines (via persistent `program_functions`); (3) the global-pass
+StringLiteral truncation left a stale NUL terminator, so later
+strlen-based appends read past the rollback point — now NUL-terminates
+at the truncation offset; (4) a batch early-return in `emit_var_decl`
+skipped EVERY local initializer in non-entry units (allocas emitted,
+inits dropped, uses read garbage) — removed; module-level globals
+never flow through `emit_var_decl`. Multi-module equivalence verified
+(loops, lets, cross-module calls, globals in non-entry modules).
+`--per-module` on the compiler's own source is still slower today
+(~84s vs 44s single-unit) because emission is serial and the merged
+root is re-lowered per unit; S1b (parallelism) and S2 (cache) are
 where its wins come from.
 Stop emitting one 13MB `.ll`: emit **one `.ll` per imported module** and
 compile them **in parallel** (N−1 cores), linking once at the end.
