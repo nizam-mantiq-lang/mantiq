@@ -124,6 +124,32 @@ because its backend is direct — S3 closes that separately).
 2. **S1b — parallel backend**: worker pool compiling dirty units;
    timing report per unit. Gate: same outputs, wall-time improvement
    recorded in the chain log.
+   **Landed (2026-12-12):** `compile_per_module` now runs pass 1
+   (serial per-unit IR emission — codegen state is shared) and pass 2
+   (a bounded fork/exec pool over `zig cc` per unit, reaped with
+   `waitpid(-1)`). Pool width = `min(nproc, 4)`, capped again by
+   `MemAvailable/300MB` (each backend job peaks ~300MB on the large
+   units), overridable with `NIZAM_PM_JOBS`; units are spawned
+   big-IR-first (≥512KB bucket) so the expensive backend compiles start
+   before cheap units fill the pool tail. Backend probe: `zig cc` when
+   zig is on PATH, else **clang** (gcc cannot parse `.ll`); the
+   per-module link gained the same zig→gcc→clang fallback chain the
+   single-module link already had. Measurements on the 2-core/15GB box
+   (self-compile, `--no-cache`):
+   | variant | wall |
+   |---|---|
+   | debug single-unit | 19.5s |
+   | debug per-module serial (jobs=1) | 25.7s |
+   | debug per-module jobs=2 | 20.8s |
+   | debug per-module jobs=4/8 | 23.8s / 24.3s (oversubscribed) |
+   | release single-unit | 96s |
+   | release per-module jobs=2 (clang units) | **44.1s (2.2×)** |
+   | release per-module jobs=2 (zig units) | 47.8s |
+   Debug-mode per-module ≈ single-unit on 2 cores (the pool claws back
+   the per-invocation overhead); the win concentrates in `-O2` backend
+   time, which is exactly the release/chain case. On the 4-core/1GB dev
+   box the self-compile went 84s → 69s (pool width 3 via the
+   MemAvailable cap).
 3. **S2a — object cache**: content-hash `.o` reuse with interface
    check; `--no-cache` bypass. Gate: warm rebuilds byte-identical;
    cache-delete always safe.

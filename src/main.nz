@@ -112,6 +112,96 @@ fn mantiq_run_command_direct(argv as ptr[cstr]) as i32:
     return sig
 
 
+// S1b: fork+exec WITHOUT waiting — returns the child pid (or -1). The
+// caller reaps via waitpid later, which is what makes the per-unit
+// backend compiles run concurrently.
+fn mantiq_spawn_command(argv as ptr[cstr]) as i32:
+    extern fn fork() as i32
+    extern fn execvp(file as cstr, argv as ptr[cstr]) as i32
+    extern fn _exit(code as i32)
+    if argv == None to ptr[cstr]:
+        return -1 to i32
+    if argv[0] == None to cstr:
+        return -1 to i32
+    let pid as i32 = fork()
+    if pid < 0 to i32:
+        return -1 to i32
+    if pid == 0 to i32:
+        let _r as i32 = execvp(argv[0], argv)
+        _exit(127 to i32)
+        return -1 to i32
+    return pid
+
+
+// S1b: MemAvailable (KB) from /proc/meminfo; -1 when unreadable. Bounds
+// the parallel backend pool on memory-constrained boxes — concurrent
+// zig cc jobs each peak at ~300MB on the large units.
+fn pm_memavailable_kb() as i64:
+    extern fn fgets(buf as ptr[u8], n as i32, f as ptr) as cstr
+    extern fn strncmp(s1 as cstr, s2 as cstr, n as usize) as i32
+    var buf as ptr[u8] = make[u8](256 to usize) to ptr[u8]
+    let f as ptr = fopen("/proc/meminfo" to cstr, "r" to cstr)
+    if f == None to ptr:
+        free(buf to ptr)
+        return -1 to i64
+    var out as i64 = -1 to i64
+    var more as bool = True
+    while more:
+        let ln as cstr = fgets(buf, 256 to i32, f)
+        if ln == None to cstr:
+            more = False
+        else:
+            if strncmp(buf, "MemAvailable" to cstr, 12 to usize) == 0 to i32:
+                var k as usize = 12 to usize
+                while deref (buf + k) != 0 to u8 and (deref (buf + k) < 48 to u8 or deref (buf + k) > 57 to u8):
+                    k = k + 1 to usize
+                var v as i64 = 0 to i64
+                while deref (buf + k) >= 48 to u8 and deref (buf + k) <= 57 to u8:
+                    let dv as u8 = deref (buf + k) - 48 to u8
+                    v = v * 10 to i64 + dv to i64
+                    k = k + 1 to usize
+                out = v
+                more = False
+    let _fcl as i32 = fclose(f)
+    free(buf to ptr)
+    return out
+
+
+// S1b: PATH probe for a backend executable (execvp-style search). The
+// per-module pool needs this because GCC cannot parse .ll — when zig is
+// absent the unit backend must fall back to clang, not cc.
+fn pm_find_in_path(name as cstr) as bool:
+    extern fn access(path as cstr, mode as i32) as i32
+    extern fn getenv(env as cstr) as cstr
+    let p as cstr = getenv("PATH" to cstr)
+    if p == None to cstr:
+        return False
+    let pcpy as String = String.make(p)
+    var found as bool = False
+    var start as usize = 0 to usize
+    var i as usize = 0 to usize
+    while i <= pcpy.len and not found:
+        if i == pcpy.len or deref ((pcpy.data to usize + i) to ptr[u8]) == 58 to u8:
+            let dlen as usize = i - start
+            if dlen > 0 to usize:
+                let cand as StringBuilder = StringBuilder.make()
+                var k as usize = 0 to usize
+                while k < dlen:
+                    cand.append_char(deref ((pcpy.data to usize + start + k) to ptr[u8]))
+                    k = k + 1 to usize
+                cand.append_char(47 to u8)
+                var m as usize = 0 to usize
+                while deref ((name to usize + m) to ptr[u8]) != 0 to u8:
+                    cand.append_char(deref ((name to usize + m) to ptr[u8]))
+                    m = m + 1 to usize
+                let cs as String = cand.to_string()
+                if access(cs.data to cstr, 1 to i32) == 0 to i32:
+                    found = True
+            start = i + 1 to usize
+        i = i + 1 to usize
+    return found
+
+
 // Slice 35: link against the INSTALLED CPython instead of a hard
 // python3.12 pin (this host ships 3.14; the old pin only linked through
 // a hand-maintained libpython3.12.so symlink shim + LIBRARY_PATH).
@@ -869,10 +959,15 @@ fn compile_per_module(
         if not seen:
             unit_files.append(cand)
         mi = mi + 1 to i64
+    // ---------------- Pass 1: per-unit IR emission (serial) ----------------
+    // Lowering must stay sequential: batch_stub_file and the codegen
+    // registries are shared mutable state. Only the backend compiles in
+    // pass 2 run concurrently.
+    var ll_paths as List[String] = List[String]()
+    var ll_lens as List[i64] = List[i64]()
     var obj_paths as List[String] = List[String]()
     var ui as i64 = 0 to i64
-    var ok as bool = True
-    while ui < unit_files.length() and ok:
+    while ui < unit_files.length():
         let uf as String = unit_files[ui]
         set_batch_stub_file(uf)
         set_batch_entry_file(String.make(input_path))
@@ -898,42 +993,120 @@ fn compile_per_module(
         o_sb.append(".o" to cstr)
         let u_o as String = o_sb.to_string()
         free(idx_buf to ptr)
-        let c_argv as ptr[cstr] = malloc(16 to usize * 8 to usize) to ptr[cstr]
-        var ci as usize = 0 to usize
-        c_argv[ci] = "zig" to cstr
-        ci = ci + 1 to usize
-        c_argv[ci] = "cc" to cstr
-        ci = ci + 1 to usize
-        if is_debug:
-            c_argv[ci] = "-O0" to cstr
-            ci = ci + 1 to usize
-            c_argv[ci] = "-g" to cstr
-            ci = ci + 1 to usize
-        elif opt_release:
-            c_argv[ci] = "-O2" to cstr
-            ci = ci + 1 to usize
-            c_argv[ci] = "-fno-strict-aliasing" to cstr
-            ci = ci + 1 to usize
-        else:
-            c_argv[ci] = "-O0" to cstr
-            ci = ci + 1 to usize
-        c_argv[ci] = "-c" to cstr
-        ci = ci + 1 to usize
-        c_argv[ci] = u_ll.data to cstr
-        ci = ci + 1 to usize
-        c_argv[ci] = "-o" to cstr
-        ci = ci + 1 to usize
-        c_argv[ci] = u_o.data to cstr
-        ci = ci + 1 to usize
-        c_argv[ci] = None to cstr
-        let rc as i32 = mantiq_run_command_direct(c_argv)
-        free(c_argv to ptr)
-        if rc != 0:
-            ok = False
-        else:
-            obj_paths.append(u_o)
+        ll_paths.append(u_ll)
+        ll_lens.append(unit_ir.len to i64)
+        obj_paths.append(u_o)
         ui = ui + 1 to i64
     set_batch_stub_file(String.make("" to cstr))
+
+    // ---------------- Pass 2: parallel backend pool (S1b) ----------------
+    // Fork/exec one zig cc per unit, reaping with waitpid(-1). Pool width:
+    // nproc capped at 4, capped again by MemAvailable/300MB (each zig cc
+    // job peaks ~300MB on the large units); NIZAM_PM_JOBS overrides.
+    var ok as bool = True
+    let jobs as i64 = obj_paths.length()
+    if jobs > 0 to i64:
+        extern fn sysconf(name as i32) as i64
+        extern fn getenv(name as cstr) as cstr
+        extern fn atoi(s as cstr) as i32
+        extern fn waitpid(pid as i32, status as ptr, opts as i32) as i32
+        var pj as i64 = sysconf(84 to i32)
+        if pj > 4 to i64:
+            pj = 4 to i64
+        if pj < 1 to i64:
+            pj = 1 to i64
+        let ma as i64 = pm_memavailable_kb()
+        if ma > 0 to i64:
+            let pm as i64 = ma / 307200 to i64
+            if pm >= 1 to i64 and pm < pj:
+                pj = pm
+        let jb as cstr = getenv("NIZAM_PM_JOBS" to cstr)
+        if jb != None to cstr:
+            let jv as i64 = atoi(jb) to i64
+            if jv >= 1 to i64:
+                pj = jv
+            if pj > 64 to i64:
+                pj = 64 to i64
+        // backend prefix: zig cc when zig is on PATH, else clang (gcc
+        // cannot parse .ll). Mirrors the single-module link fallbacks.
+        var use_zig as bool = pm_find_in_path("zig" to cstr)
+        // big units first: start the expensive backend compiles before
+        // cheap units fill the pool tail (LPT-ish packing, no sort needed)
+        var order as List[i64] = List[i64]()
+        var ob as i64 = 0 to i64
+        while ob < jobs:
+            if ll_lens[ob] >= 524288 to i64:
+                order.append(ob)
+            ob = ob + 1 to i64
+        var osm as i64 = 0 to i64
+        while osm < jobs:
+            if ll_lens[osm] < 524288 to i64:
+                order.append(osm)
+            osm = osm + 1 to i64
+        var spawned as i64 = 0 to i64
+        var reaped as i64 = 0 to i64
+        var next_job as i64 = 0 to i64
+        var any_fail as bool = False
+        while next_job < jobs or spawned > reaped:
+            while next_job < jobs and (spawned - reaped) < pj:
+                let ji as i64 = order[next_job]
+                let ll_path as String = ll_paths[ji]
+                let o_path as String = obj_paths[ji]
+                let c_argv as ptr[cstr] = malloc(16 to usize * 8 to usize) to ptr[cstr]
+                var ci as usize = 0 to usize
+                if use_zig:
+                    c_argv[ci] = "zig" to cstr
+                    ci = ci + 1 to usize
+                    c_argv[ci] = "cc" to cstr
+                    ci = ci + 1 to usize
+                else:
+                    c_argv[ci] = "clang" to cstr
+                    ci = ci + 1 to usize
+                if is_debug:
+                    c_argv[ci] = "-O0" to cstr
+                    ci = ci + 1 to usize
+                    c_argv[ci] = "-g" to cstr
+                    ci = ci + 1 to usize
+                elif opt_release:
+                    c_argv[ci] = "-O2" to cstr
+                    ci = ci + 1 to usize
+                    c_argv[ci] = "-fno-strict-aliasing" to cstr
+                    ci = ci + 1 to usize
+                else:
+                    c_argv[ci] = "-O0" to cstr
+                    ci = ci + 1 to usize
+                c_argv[ci] = "-c" to cstr
+                ci = ci + 1 to usize
+                c_argv[ci] = ll_path.data to cstr
+                ci = ci + 1 to usize
+                c_argv[ci] = "-o" to cstr
+                ci = ci + 1 to usize
+                c_argv[ci] = o_path.data to cstr
+                ci = ci + 1 to usize
+                c_argv[ci] = None to cstr
+                let pid as i32 = mantiq_spawn_command(c_argv)
+                free(c_argv to ptr)
+                if pid < 0 to i32:
+                    any_fail = True
+                else:
+                    spawned = spawned + 1 to i64
+                next_job = next_job + 1 to i64
+            if spawned > reaped:
+                var st as i32 = 0 to i32
+                let w as i32 = waitpid(-1 to i32, (ref st) to ptr, 0 to i32)
+                if w < 0 to i32:
+                    any_fail = True
+                    break
+                let sig as i32 = st & 127
+                if sig != 0 to i32:
+                    any_fail = True
+                else:
+                    let code as i32 = (st / 256) & 255
+                    if code != 0 to i32:
+                        any_fail = True
+                reaped = reaped + 1 to i64
+        if any_fail:
+            ok = False
     if not ok:
         return False
     let d_argv as ptr[cstr] = malloc(128 to usize * 8 to usize) to ptr[cstr]
@@ -1016,7 +1189,21 @@ fn compile_per_module(
             di = di + 1 to usize
         lti = lti + 1 to i64
     d_argv[di] = None to cstr
-    let res as i32 = mantiq_run_command_direct(d_argv)
+    var res as i32 = mantiq_run_command_direct(d_argv)
+    if res != 0 to i32:
+        // Fallback: gcc directly (zig absent from PATH). Same chain as
+        // the single-module native path.
+        var si as usize = 1 to usize
+        while si < di:
+            d_argv[si] = d_argv[si + 1 to usize]
+            si = si + 1 to usize
+        d_argv[0] = "gcc" to cstr
+        d_argv[di - 1 to usize] = None to cstr
+        res = mantiq_run_command_direct(d_argv)
+        if res != 0 to i32:
+            // Fallback: clang directly
+            d_argv[0] = "clang" to cstr
+            res = mantiq_run_command_direct(d_argv)
     free(d_argv to ptr)
     return res == 0
 
