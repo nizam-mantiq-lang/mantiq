@@ -996,15 +996,19 @@ fn compile_per_module(
         ll_sb.append(idx_buf to cstr)
         ll_sb.append(".ll" to cstr)
         let u_ll as String = ll_sb.to_string()
-        // NOTE (S2b lesson): do NOT cache/skip generate() per unit — the
-        // codegen carries cross-unit IN-MEMORY registries populated during
-        // earlier units' generate calls (type_aliases __ft_<struct>.<field>
-        // entries, struct_sizes, drop-glue markers). Skipping an earlier
-        // unit leaves those unregistered and later units mis-resolve
-        // cross-unit struct layouts (observed: runaway allocation -> OOM).
-        // The .ll content is therefore NOT a pure function of (own file,
-        // others' interfaces). S2b's generate-skip needs a registry
-        // pre-pass; until then only the .o cache below is sound.
+        // NOTE (S2b, measured): do NOT cache/skip generate() per unit.
+        // Two independent reasons, both measured on the 15GB box:
+        // (1) SOUNDNESS — generate() reads cross-unit IN-MEMORY registries
+        //     populated by earlier units' generate calls (type_aliases
+        //     __ft_<struct>.<field>, struct_sizes, drop-glue markers), so
+        //     the .ll is not a pure function of (own file, others'
+        //     interfaces). A registry pre-pass fixes that, but:
+        // (2) ECONOMICS — a suppressed (null-mode) generate costs the same
+        //     as a real one (warm 15.19s user vs 14.63s for .o-cache-only):
+        //     the cost is the full-AST walk + lookups, not IR text building.
+        //     The pre-pass would run 19 suppressed generates on ANY hit.
+        // The sound warm-loop lever is skipping lower/sema for unchanged
+        // modules (modsig machinery), not generate-skipping.
         set_batch_stub_file(uf)
         set_batch_entry_file(String.make(input_path))
         let unit_ir as String = (deref cg).generate(root)

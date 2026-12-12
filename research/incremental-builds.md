@@ -168,24 +168,31 @@ because its backend is direct — S3 closes that separately).
    interface hash (reusing modsig machinery). Gate: chain 53/53 warm.
    **Status (2026-12-12):** a per-unit `.ll` cache keyed on
    `hash16(own file + others' interface hashes)` was attempted and
-   **REVERTED as unsound**: the per-unit `generate()` is NOT a pure
-   function of (own file, others' interfaces) — it reads cross-unit
-   IN-MEMORY registries populated during earlier units' generate calls
+   **REVERTED**, for two independently measured reasons:
+   (1) *Soundness* — the per-unit `generate()` is NOT a pure function
+   of (own file, others' interfaces): it reads cross-unit IN-MEMORY
+   registries populated during earlier units' generate calls
    (`type_aliases.__ft_<struct>.<field>` member-type entries,
    `struct_sizes`, drop-glue markers). With earlier units' generates
    skipped, later units mis-resolve cross-unit struct layouts
    (observed on the 15GB box: runaway allocation → brk storm → OOM
-   kill at the first unit referencing an unregistered layout; passed
-   under strace only by heap-layout luck). Landed instead: batch
-   builds now WRITE `modsig_<contenthash>.sig` interface texts
-   (skip-if-exists; modules with top-level globals or fn-default-args
-   are marked uncacheable — defaults are injected at CALL sites, so a
-   default-value change must invalidate callers). The sound S2b path
-   is modsig-based lower/sema skip + a registry pre-pass before
-   codegen; the `.o` cache (S2a) remains the warm-loop workhorse:
-   content edits that don't change IR (comments) reuse 19/19 objects,
-   byte-identical output, no crash (the old crash scenario now passes
-   at 16.4s warm on the 2-core box).
+   kill; passed under strace only by heap-layout luck).
+   (2) *Economics* — a registry pre-pass (all units' `generate()` in a
+   null-emission mode) makes the cache sound but saves nothing: a
+   suppressed generate costs the same as a real one (warm self-compile
+   15.19s user with pre-pass+.ll-cache vs 14.63s for the `.o` cache
+   alone). The generate cost is the full-AST walk + registry lookups,
+   not IR text building — emission-suppression removes ~0% of it.
+   Landed instead: batch builds WRITE `modsig_<contenthash>.sig`
+   interface texts (skip-if-exists; modules with top-level globals or
+   fn-default-args are marked uncacheable — defaults are injected at
+   CALL sites, so a default-value change must invalidate callers). The
+   sound warm-loop lever is skipping tree-sitter+lower+sema for
+   unchanged modules (modsig machinery, REPL-proven) — generate-skip
+   only pays after the AST walk itself shrinks. The `.o` cache (S2a)
+   remains the warm-loop workhorse: content edits that don't change IR
+   reuse 19/19 objects, byte-identical output (the old crash scenario
+   now passes at 16.4s warm on the 2-core box).
 
 ## Open questions to resolve in S1a
 
