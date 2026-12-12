@@ -60,8 +60,15 @@ build, including dev loops and the bootstrap chain.
 (`chain_stable.sh`, `rtunlink_chain.sh`, `selfhost_chain.sh`,
 `selfhost_bootstrap.sh`) are pinned to `--release` so the release
 pipeline is unchanged. **Measured: 109s → 44s self-compile** (2.5×).
-The `zig cc`→system-clang preference is still open (J1a measured
-~130ms vs ~195–420ms per `.so`).
+**J1a landed (2026-12-12):** the native single-module compile+link and
+the `--per-module` unit pool now prefer system **clang** (zig cc and
+gcc follow as fallbacks; the python-ext path already did). clang starts
+~3× faster than zig cc (~130ms vs ~195–420ms per invocation) and beat
+it on the release per-module self-compile in the idle-window A/B
+(44.1s vs 47.8s on the 2-core box, same binary state). wasm32-wasi and
+the freestanding link stay on zig (cross-target libc handling); the
+aarch64 freestanding link keeps zig's `--target`. Chain gate 53/53
+with clang-first on the 15GB box (clang 18).
 
 ### S1 — Per-module objects + parallel backend (weeks, ~4–8× on -O2)
 **S1a landed behind `--per-module` (2026-12-10, opt-in):** one `.ll` per
