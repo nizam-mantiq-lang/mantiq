@@ -19,7 +19,7 @@ from error import DiagnosticEngine
 from fmt import fmt_transform
 from layout import Target
 from lower import Lowerer, make_lowerer_from_cstr, make_lowerer_mantiq_from_cstr, monomorphize_program, monomorphize_with_sources
-from sema import Sema, set_sema_iface_mode, set_sema_repl_mode
+from sema import Sema, set_sema_iface_mode, set_sema_repl_mode, set_sema_sig_write
 from symbols import ImportDeclData, ImportKind, LanguageMode, Node, NodeType, OptionLayout, Scope, Span, Symbol, TypeAnnotation, make_node, node_body, node_cond, node_declarations, node_else_branch, node_imported_symbols, node_kind, node_left, node_name, node_params, node_return_type_annot, node_right, node_span, node_target, node_then_branch, node_type_annots, set_node_declarations
 from typecheck import TypeChecker
 from types import Type, TypeKind, make_type
@@ -988,9 +988,6 @@ fn compile_per_module(
     var ui as i64 = 0 to i64
     while ui < unit_files.length():
         let uf as String = unit_files[ui]
-        set_batch_stub_file(uf)
-        set_batch_entry_file(String.make(input_path))
-        let unit_ir as String = (deref cg).generate(root)
         let ll_sb as StringBuilder = StringBuilder.make()
         ll_sb.append(out_file)
         ll_sb.append(".u" to cstr)
@@ -999,6 +996,18 @@ fn compile_per_module(
         ll_sb.append(idx_buf to cstr)
         ll_sb.append(".ll" to cstr)
         let u_ll as String = ll_sb.to_string()
+        // NOTE (S2b lesson): do NOT cache/skip generate() per unit — the
+        // codegen carries cross-unit IN-MEMORY registries populated during
+        // earlier units' generate calls (type_aliases __ft_<struct>.<field>
+        // entries, struct_sizes, drop-glue markers). Skipping an earlier
+        // unit leaves those unregistered and later units mis-resolve
+        // cross-unit struct layouts (observed: runaway allocation -> OOM).
+        // The .ll content is therefore NOT a pure function of (own file,
+        // others' interfaces). S2b's generate-skip needs a registry
+        // pre-pass; until then only the .o cache below is sound.
+        set_batch_stub_file(uf)
+        set_batch_entry_file(String.make(input_path))
+        let unit_ir as String = (deref cg).generate(root)
         let f_ll as ptr = fopen(u_ll.data to cstr, "wb" to cstr)
         if f_ll == None to ptr:
             return False
@@ -1289,6 +1298,11 @@ fn compile_source(
     cache_dir as cstr,
     no_libc as bool,
 ) as bool:
+    // S2b: batch builds write modsig interface texts (skip-if-exists) so
+    // the per-unit .ll cache in the per-module driver can key unchanged
+    // units on interfaces instead of full content. Must be set before the
+    // sema phase loads modules.
+    set_sema_sig_write(True)
     // JIT J1a perf: the exe sha256 (~2 MB) runs per compile even when the
     // cache is off (REPL); phase-instrument it to cost it out.
     let t_exesha as i64 = perf_begin(perf, "exe_sha")

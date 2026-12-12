@@ -123,9 +123,19 @@ fn sema_struct_layouts_match(old_node as ptr[Node], new_node as ptr[Node]) as bo
 
 var sema_iface_mode as bool = False
 
+// S2b: batch builds write modsig_<contenthash>.sig files (skip-if-exists)
+// so the per-module .ll cache can key unchanged units on INTERFACE hashes
+// instead of full content. Unlike sema_iface_mode this does NOT flip the
+// read/synthesize path — batch loads stay full.
+var sema_sig_write as bool = False
+
 
 public fn set_sema_iface_mode(v as bool):
     sema_iface_mode = v
+
+
+public fn set_sema_sig_write(v as bool):
+    sema_sig_write = v
 
 
 fn sema_iface_fnv1a32(data as ptr[u8], len as usize, seed as i64) as i64:
@@ -741,6 +751,13 @@ fn sema_sig_build(decls as List[ptr[Node]], content as String, resolved_path as 
             var pi as i64 = 0 to i64
             while pi < ps.length():
                 let pd as ptr[VarDeclData] = (deref ps[pi]).data to ptr[VarDeclData]
+                // S2b safety: default param values are injected at CALL
+                // sites (other units' IR), but the sig text records only
+                // the annotation — a default-value change would leave
+                // callers' cached .ll stale. Mark such modules
+                // uncacheable (the .ll key falls back to full content).
+                if node_left(ps[pi]) != None to ptr[Node]:
+                    return String.make("" to cstr)
                 rec_sb.append("P " to cstr)
                 rec_sb.append((deref pd).name.data to cstr)
                 rec_sb.append("\nA " to cstr)
@@ -1749,7 +1766,19 @@ struct Sema:
         // (see the block comment above sema_iface_mode). Skipped when this
         // load was itself served from a cached stub: its fns are already
         // externs, there is nothing left to strip.
-        if sema_iface_mode and not used_stub:
+        // S2b: batch builds write the sig too. Skip the whole generation
+        // + validation when this content version already has a sig — the
+        // fn-header extraction and the stub re-parse validation are not
+        // free, and warm batch compiles must not pay them.
+        var need_sig as bool = sema_sig_write
+        var sgpath as String = String.make("" to cstr)
+        if need_sig:
+            sgpath = sema_sig_path(content)
+            if sgpath.len > 0 to usize:
+                extern fn access(path as cstr, mode as i32) as i32
+                if access(sgpath.data to cstr, 0 to i32) == 0 to i32:
+                    need_sig = False
+        if (sema_iface_mode or need_sig) and not used_stub:
             sema_dbg("iface: generate")
             let iface_sb as StringBuilder = StringBuilder.make()
             var iface_ok as bool = True
@@ -1859,24 +1888,28 @@ struct Sema:
                             if wf != None to ptr:
                                 let _fw as usize = fwrite(iface_text.data, 1 to usize, iface_text.len, wf)
                                 let _fc as i32 = fclose(wf)
-                        let sig_text as String = sema_sig_build(iface_decls, content, resolved_path)
-                        if sig_text.len > 0 to usize:
-                            sema_dbg("iface: sig built")
-                            let sgpath as String = sema_sig_path(content)
-                            if sgpath.len > 0 to usize:
-                                var sf as ptr = fopen(sgpath.data to cstr, "wb" to cstr)
-                                if sf == None to ptr:
-                                    let sh as cstr = getenv("HOME" to cstr)
-                                    if sh != None to cstr:
-                                        let ssb as StringBuilder = StringBuilder.make()
-                                        ssb.append(sh)
-                                        ssb.append("/.cache/nizam" to cstr)
-                                        let sdir as String = ssb.to_string()
-                                        let _sm as i32 = sema_mkdir_p(sdir.data to cstr)
-                                        sf = fopen(sgpath.data to cstr, "wb" to cstr)
-                                if sf != None to ptr:
-                                    let _sfw as usize = fwrite(sig_text.data, 1 to usize, sig_text.len, sf)
-                                    let _sfc as i32 = fclose(sf)
+                        // S2b: batch writes the sig on first sight of this
+                        // content version (need_sig is pre-checked above);
+                        // the REPL path keeps its original unconditional
+                        // build (sema_iface_mode).
+                        if sema_iface_mode or need_sig:
+                            let sig_text as String = sema_sig_build(iface_decls, content, resolved_path)
+                            if sig_text.len > 0 to usize:
+                                sema_dbg("iface: sig built")
+                                if sgpath.len > 0 to usize:
+                                    var sf as ptr = fopen(sgpath.data to cstr, "wb" to cstr)
+                                    if sf == None to ptr:
+                                        let sh as cstr = getenv("HOME" to cstr)
+                                        if sh != None to cstr:
+                                            let ssb as StringBuilder = StringBuilder.make()
+                                            ssb.append(sh)
+                                            ssb.append("/.cache/nizam" to cstr)
+                                            let sdir as String = ssb.to_string()
+                                            let _sm as i32 = sema_mkdir_p(sdir.data to cstr)
+                                            sf = fopen(sgpath.data to cstr, "wb" to cstr)
+                                    if sf != None to ptr:
+                                        let _sfw as usize = fwrite(sig_text.data, 1 to usize, sig_text.len, sf)
+                                        let _sfc as i32 = fclose(sf)
 
         // Merge module declarations into root AST
         let root_prog as ptr[Node] = (deref self).root_ast
