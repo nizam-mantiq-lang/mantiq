@@ -941,7 +941,23 @@ fn compile_per_module(
     is_debug as bool,
     opt_release as bool,
     lib_dir as cstr,
+    use_cache as bool,
+    cache_dir as cstr,
+    exe_sha as cstr,
 ) as bool:
+    // S2a: per-unit object cache — key = sha256(sha256(.ll)|optmode|exe_sha).
+    // exe_sha pins the compiler generation (bootstrap fixpoint safety); the
+    // .ll content hash covers the target triple and everything else. The
+    // cache is advisory: a hit copies the cached .o into place and skips
+    // the backend; any miss/absence falls through to a full compile.
+    var pmobj_dir as String = String.make("" to cstr)
+    if use_cache:
+        let po_sb as StringBuilder = StringBuilder.make()
+        po_sb.append(cache_dir)
+        po_sb.append("/pmobj" to cstr)
+        pmobj_dir = po_sb.to_string()
+        po_sb.deinit()
+        mantiq_mkdir_p(pmobj_dir.data to cstr)
     var unit_files as List[String] = List[String]()
     unit_files.append(String.make(input_path))
     let mod_paths as List[String] = (deref sema).loaded_module_paths
@@ -966,6 +982,9 @@ fn compile_per_module(
     var ll_paths as List[String] = List[String]()
     var ll_lens as List[i64] = List[i64]()
     var obj_paths as List[String] = List[String]()
+    var cache_hits as List[bool] = List[bool]()
+    var cache_paths as List[String] = List[String]()
+    extern fn sprintf(str as ptr[u8], format as cstr, ...) as i32
     var ui as i64 = 0 to i64
     while ui < unit_files.length():
         let uf as String = unit_files[ui]
@@ -975,7 +994,6 @@ fn compile_per_module(
         let ll_sb as StringBuilder = StringBuilder.make()
         ll_sb.append(out_file)
         ll_sb.append(".u" to cstr)
-        extern fn sprintf(str as ptr[u8], format as cstr, ...) as i32
         let idx_buf as ptr[u8] = malloc(16 to usize) to ptr[u8]
         let _si as i32 = sprintf(idx_buf, "%ld" to cstr, ui)
         ll_sb.append(idx_buf to cstr)
@@ -993,9 +1011,40 @@ fn compile_per_module(
         o_sb.append(".o" to cstr)
         let u_o as String = o_sb.to_string()
         free(idx_buf to ptr)
+        // S2a: probe the per-unit object cache
+        var hit as bool = False
+        var cpath as String = String.make("" to cstr)
+        if use_cache:
+            let ll_hash as String = get_str_sha256(unit_ir.data, unit_ir.len)
+            let kb as StringBuilder = StringBuilder.make()
+            kb.append(ll_hash.data to cstr)
+            kb.append("|pm|" to cstr)
+            if is_debug:
+                kb.append("dbg" to cstr)
+            elif opt_release:
+                kb.append("O2" to cstr)
+            else:
+                kb.append("O0" to cstr)
+            kb.append("|" to cstr)
+            kb.append(exe_sha)
+            let key_material as String = kb.to_string()
+            let unit_key as String = get_str_sha256(key_material.data, key_material.len)
+            let cp_sb as StringBuilder = StringBuilder.make()
+            cp_sb.append(pmobj_dir.data to cstr)
+            cp_sb.append("/" to cstr)
+            cp_sb.append(unit_key.data to cstr)
+            cp_sb.append(".o" to cstr)
+            cpath = cp_sb.to_string()
+            if access(cpath.data to cstr, 0 to i32) == 0 to i32:
+                // hit: place the cached object and skip the backend
+                // (mantiq_copy_file returns 1 on success, 0 on failure)
+                if mantiq_copy_file(cpath.data to cstr, u_o.data to cstr) != 0 to i32:
+                    hit = True
         ll_paths.append(u_ll)
         ll_lens.append(unit_ir.len to i64)
         obj_paths.append(u_o)
+        cache_hits.append(hit)
+        cache_paths.append(cpath)
         ui = ui + 1 to i64
     set_batch_stub_file(String.make("" to cstr))
 
@@ -1047,9 +1096,20 @@ fn compile_per_module(
         var reaped as i64 = 0 to i64
         var next_job as i64 = 0 to i64
         var any_fail as bool = False
+        var hits_n as i64 = 0 to i64
+        var hi as i64 = 0 to i64
+        while hi < jobs:
+            if cache_hits[hi]:
+                hits_n = hits_n + 1 to i64
+            hi = hi + 1 to i64
+        if hits_n > 0 to i64:
+            printf("per-module cache: %ld/%ld units reused\n", hits_n to i32, jobs to i32)
         while next_job < jobs or spawned > reaped:
             while next_job < jobs and (spawned - reaped) < pj:
                 let ji as i64 = order[next_job]
+                if cache_hits[ji]:
+                    next_job = next_job + 1 to i64
+                    continue
                 let ll_path as String = ll_paths[ji]
                 let o_path as String = obj_paths[ji]
                 let c_argv as ptr[cstr] = malloc(16 to usize * 8 to usize) to ptr[cstr]
@@ -1107,6 +1167,13 @@ fn compile_per_module(
                 reaped = reaped + 1 to i64
         if any_fail:
             ok = False
+        elif use_cache:
+            // store freshly compiled objects into the cache (misses only)
+            var st_i as i64 = 0 to i64
+            while st_i < jobs:
+                if not cache_hits[st_i]:
+                    let _cc as i32 = mantiq_copy_file(obj_paths[st_i].data to cstr, cache_paths[st_i].data to cstr)
+                st_i = st_i + 1 to i64
     if not ok:
         return False
     let d_argv as ptr[cstr] = malloc(128 to usize * 8 to usize) to ptr[cstr]
@@ -1433,7 +1500,7 @@ fn compile_source(
     (deref cg).populate_auto_drops_from_borrowck((deref bc).auto_drops)
     (deref cg).populate_divergent_vars((deref cfg_an).divergent_vars)
     if per_module and not target.is_wasm() and not target.is_python_ext():
-        return compile_per_module(cg, root, sema, path_cstr, out_file, (deref cg).target, is_debug, opt_release, compiler_lib_dir())
+        return compile_per_module(cg, root, sema, path_cstr, out_file, (deref cg).target, is_debug, opt_release, compiler_lib_dir(), use_cache, cache_dir, exe_sha.data to cstr)
     let ir_str as String = (deref cg).generate(root)
     perf_end(perf, "codegen", t4)
 

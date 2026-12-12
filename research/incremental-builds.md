@@ -153,6 +153,17 @@ because its backend is direct — S3 closes that separately).
 3. **S2a — object cache**: content-hash `.o` reuse with interface
    check; `--no-cache` bypass. Gate: warm rebuilds byte-identical;
    cache-delete always safe.
+   **Landed (2026-12-12):** per-unit objects cached under
+   `<cache_dir>/pmobj/<key>.o` with
+   `key = hash16(hash16(.ll content) | optmode | exe_sha)` (hash16 =
+   the repo's FNV-1a 32-bit pair; exe_sha pins the compiler generation
+   so bootstrap fixpoints never consume a foreign generation; optmode
+   separates dbg/O0/O2). Hits copy the cached `.o` into place and skip
+   the backend pool; misses compile then store. Reported as
+   `per-module cache: N/M units reused`. Self-compile: cold ~113s,
+   warm **39.8s with 19/19 reused, output byte-identical** (same
+   sha256); `--no-cache` bypasses entirely. The remaining warm cost is
+   per-unit frontend re-lowering + link — S2b's target.
 4. **S2b — frontend skip**: unchanged modules skip lower/sema via the
    interface hash (reusing modsig machinery). Gate: chain 53/53 warm.
 
