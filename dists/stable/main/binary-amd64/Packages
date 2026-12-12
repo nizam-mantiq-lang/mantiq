@@ -1,14 +1,14 @@
 Package: nizam
-Version: 0.2.0
+Version: 0.3.0
 Architecture: amd64
 Maintainer: nizam-mantiq-lang <noreply@github.com>
-Installed-Size: 7288
+Installed-Size: 9366
 Depends: clang | gcc
-Filename: pool/main/nizam_0.2.0_amd64.deb
-Size: 1402712
-MD5sum: 20293584ce3821b22d53114d1d59868b
-SHA1: 6c4b430fe3854caa11c29780df275fdc68b4fc39
-SHA256: 9f36d2e58f5fdc317fc8217501d25d6f64ab2602a4d78909bd37c60b910b5899
+Filename: pool/main/nizam_0.3.0_amd64.deb
+Size: 1984488
+MD5sum: f01f4ba05aa444144f575244b18a64ef
+SHA1: bddbb0fcc0be4e9b6e2d1ec7cfaa4bec3ce28c9c
+SHA256: 4f6b4aeaf64c4f087b45a85d61b79fcc2177007d53282933da4e3bb1c0111626
 Section: devel
 Priority: optional
 Homepage: https://github.com/nizam-mantiq-lang/mantiq
