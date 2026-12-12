@@ -202,6 +202,33 @@ fn pm_find_in_path(name as cstr) as bool:
     return found
 
 
+// J1a gate: system clang is preferred over zig cc only when it can parse
+// opaque-pointer IR — clang < 15 rejects `ptr` (ubuntu-22.04's stock
+// clang is 14; the release runner hit exactly this). Parse the major
+// version from `clang --version`; absence or failure means zig cc.
+fn pm_clang_ok() as bool:
+    extern fn popen(cmd as cstr, mode as cstr) as ptr
+    extern fn fgets(buf as ptr, n as i32, stream as ptr) as ptr
+    extern fn pclose(stream as ptr) as i32
+    extern fn strstr(haystack as cstr, needle as cstr) as cstr
+    extern fn atoi(s as cstr) as i32
+    let stream as ptr = popen("clang --version 2>/dev/null" to cstr, "r" to cstr)
+    if stream == None to ptr:
+        return False
+    let buf as ptr[u8] = make[u8](256 to usize) to ptr[u8]
+    let ln as ptr = fgets(buf, 256 to i32, stream)
+    let _pc as i32 = pclose(stream)
+    if ln == None to ptr:
+        return False
+    let vpos as cstr = strstr(buf to cstr, "version " to cstr)
+    if vpos == None to cstr:
+        return False
+    let major as i32 = atoi((vpos to usize + 8 to usize) to cstr)
+    if major >= 15 to i32:
+        return True
+    return False
+
+
 // Slice 35: link against the INSTALLED CPython instead of a hard
 // python3.12 pin (this host ships 3.14; the old pin only linked through
 // a hand-maintained libpython3.12.so symlink shim + LIBRARY_PATH).
@@ -1090,9 +1117,10 @@ fn compile_per_module(
             if pj > 64 to i64:
                 pj = 64 to i64
         // backend prefix (J1a): clang preferred — it starts ~3x faster
-        // than zig cc and beats it on -O2 IR; zig cc when clang is absent
+        // than zig cc and beats it on -O2 IR — but ONLY clang >= 15
+        // (older clang rejects opaque-pointer IR). zig cc otherwise
         // (gcc cannot parse .ll).
-        var use_zig as bool = not pm_find_in_path("clang" to cstr)
+        var use_zig as bool = not pm_clang_ok()
         // big units first: start the expensive backend compiles before
         // cheap units fill the pool tail (LPT-ish packing, no sort needed)
         var order as List[i64] = List[i64]()
@@ -1721,12 +1749,21 @@ fn compile_source(
                 _sp = sprintf(cmd_buf, "clang %s -shared -fPIC \"%s\" -o \"%s\" -lm %s 2>&1 || zig cc %s -shared -fPIC \"%s\" -o \"%s\" -lm %s 2>&1" to cstr, py_opt, ll_path, out_file, extra_flags_c, py_opt, ll_path, out_file, extra_flags_c)
         else:
             if lib_dir == None to cstr:
-                _sp = sprintf(cmd_buf, "clang %s \"%s\" -L. -ltree-sitter-mantiq tree_sitter_helper.c -Wl,-rpath,'$ORIGIN' -o \"%s\" -lm%s 2>&1 || zig cc %s \"%s\" -L. -ltree-sitter-mantiq tree_sitter_helper.c -Wl,-rpath,'$ORIGIN' -o \"%s\" -lm%s 2>&1 || clang %s \"%s\" -L. -ltree-sitter-mantiq tree_sitter_helper.c -Wl,-rpath,'$ORIGIN' -o \"%s\" -lm%s 2>&1" to cstr, opt_flag, ll_path, out_file, extra_flags_c, opt_flag, ll_path, out_file, extra_flags_c, opt_flag, ll_path, out_file, extra_flags_c)
+                if pm_clang_ok():
+                    _sp = sprintf(cmd_buf, "clang %s \"%s\" -L. -ltree-sitter-mantiq tree_sitter_helper.c -Wl,-rpath,'$ORIGIN' -o \"%s\" -lm%s 2>&1 || zig cc %s \"%s\" -L. -ltree-sitter-mantiq tree_sitter_helper.c -Wl,-rpath,'$ORIGIN' -o \"%s\" -lm%s 2>&1 || clang %s \"%s\" -L. -ltree-sitter-mantiq tree_sitter_helper.c -Wl,-rpath,'$ORIGIN' -o \"%s\" -lm%s 2>&1" to cstr, opt_flag, ll_path, out_file, extra_flags_c, opt_flag, ll_path, out_file, extra_flags_c, opt_flag, ll_path, out_file, extra_flags_c)
+                else:
+                    _sp = sprintf(cmd_buf, "zig cc %s \"%s\" -L. -ltree-sitter-mantiq tree_sitter_helper.c -Wl,-rpath,'$ORIGIN' -o \"%s\" -lm%s 2>&1 || gcc %s \"%s\" -L. -ltree-sitter-mantiq tree_sitter_helper.c -Wl,-rpath,'$ORIGIN' -o \"%s\" -lm%s 2>&1 || clang %s \"%s\" -L. -ltree-sitter-mantiq tree_sitter_helper.c -Wl,-rpath,'$ORIGIN' -o \"%s\" -lm%s 2>&1" to cstr, opt_flag, ll_path, out_file, extra_flags_c, opt_flag, ll_path, out_file, extra_flags_c, opt_flag, ll_path, out_file, extra_flags_c)
             else:
                 if has_rt_obj:
-                    _sp = sprintf(cmd_buf, "clang %s \"%s\" -L\"%s\" -ltree-sitter-mantiq \"%s/tree_sitter_helper.o\" -Wl,-rpath,\"%s\" -o \"%s\" -lm%s 2>&1 || zig cc %s \"%s\" -L\"%s\" -ltree-sitter-mantiq \"%s/tree_sitter_helper.o\" -Wl,-rpath,\"%s\" -o \"%s\" -lm%s 2>&1 || clang %s \"%s\" -L\"%s\" -ltree-sitter-mantiq \"%s/tree_sitter_helper.o\" -Wl,-rpath,\"%s\" -o \"%s\" -lm%s 2>&1" to cstr, opt_flag, ll_path, lib_dir, lib_dir, lib_dir, out_file, extra_flags_c, opt_flag, ll_path, lib_dir, lib_dir, lib_dir, out_file, extra_flags_c, opt_flag, ll_path, lib_dir, lib_dir, lib_dir, out_file, extra_flags_c)
+                    if pm_clang_ok():
+                        _sp = sprintf(cmd_buf, "clang %s \"%s\" -L\"%s\" -ltree-sitter-mantiq \"%s/tree_sitter_helper.o\" -Wl,-rpath,\"%s\" -o \"%s\" -lm%s 2>&1 || zig cc %s \"%s\" -L\"%s\" -ltree-sitter-mantiq \"%s/tree_sitter_helper.o\" -Wl,-rpath,\"%s\" -o \"%s\" -lm%s 2>&1 || clang %s \"%s\" -L\"%s\" -ltree-sitter-mantiq \"%s/tree_sitter_helper.o\" -Wl,-rpath,\"%s\" -o \"%s\" -lm%s 2>&1" to cstr, opt_flag, ll_path, lib_dir, lib_dir, lib_dir, out_file, extra_flags_c, opt_flag, ll_path, lib_dir, lib_dir, lib_dir, out_file, extra_flags_c, opt_flag, ll_path, lib_dir, lib_dir, lib_dir, out_file, extra_flags_c)
+                    else:
+                        _sp = sprintf(cmd_buf, "zig cc %s \"%s\" -L\"%s\" -ltree-sitter-mantiq \"%s/tree_sitter_helper.o\" -Wl,-rpath,\"%s\" -o \"%s\" -lm%s 2>&1 || gcc %s \"%s\" -L\"%s\" -ltree-sitter-mantiq \"%s/tree_sitter_helper.o\" -Wl,-rpath,\"%s\" -o \"%s\" -lm%s 2>&1 || clang %s \"%s\" -L\"%s\" -ltree-sitter-mantiq \"%s/tree_sitter_helper.o\" -Wl,-rpath,\"%s\" -o \"%s\" -lm%s 2>&1" to cstr, opt_flag, ll_path, lib_dir, lib_dir, lib_dir, out_file, extra_flags_c, opt_flag, ll_path, lib_dir, lib_dir, lib_dir, out_file, extra_flags_c, opt_flag, ll_path, lib_dir, lib_dir, lib_dir, out_file, extra_flags_c)
                 else:
-                    _sp = sprintf(cmd_buf, "clang %s \"%s\" -L\"%s\" -ltree-sitter-mantiq \"%s/tree_sitter_helper.c\" -Wl,-rpath,\"%s\" -o \"%s\" -lm%s 2>&1 || zig cc %s \"%s\" -L\"%s\" -ltree-sitter-mantiq \"%s/tree_sitter_helper.c\" -Wl,-rpath,\"%s\" -o \"%s\" -lm%s 2>&1 || clang %s \"%s\" -L\"%s\" -ltree-sitter-mantiq \"%s/tree_sitter_helper.c\" -Wl,-rpath,\"%s\" -o \"%s\" -lm%s 2>&1" to cstr, opt_flag, ll_path, lib_dir, lib_dir, lib_dir, out_file, extra_flags_c, opt_flag, ll_path, lib_dir, lib_dir, lib_dir, out_file, extra_flags_c, opt_flag, ll_path, lib_dir, lib_dir, lib_dir, out_file, extra_flags_c)
+                    if pm_clang_ok():
+                        _sp = sprintf(cmd_buf, "clang %s \"%s\" -L\"%s\" -ltree-sitter-mantiq \"%s/tree_sitter_helper.c\" -Wl,-rpath,\"%s\" -o \"%s\" -lm%s 2>&1 || zig cc %s \"%s\" -L\"%s\" -ltree-sitter-mantiq \"%s/tree_sitter_helper.c\" -Wl,-rpath,\"%s\" -o \"%s\" -lm%s 2>&1 || clang %s \"%s\" -L\"%s\" -ltree-sitter-mantiq \"%s/tree_sitter_helper.c\" -Wl,-rpath,\"%s\" -o \"%s\" -lm%s 2>&1" to cstr, opt_flag, ll_path, lib_dir, lib_dir, lib_dir, out_file, extra_flags_c, opt_flag, ll_path, lib_dir, lib_dir, lib_dir, out_file, extra_flags_c, opt_flag, ll_path, lib_dir, lib_dir, lib_dir, out_file, extra_flags_c)
+                    else:
+                        _sp = sprintf(cmd_buf, "zig cc %s \"%s\" -L\"%s\" -ltree-sitter-mantiq \"%s/tree_sitter_helper.c\" -Wl,-rpath,\"%s\" -o \"%s\" -lm%s 2>&1 || gcc %s \"%s\" -L\"%s\" -ltree-sitter-mantiq \"%s/tree_sitter_helper.c\" -Wl,-rpath,\"%s\" -o \"%s\" -lm%s 2>&1 || clang %s \"%s\" -L\"%s\" -ltree-sitter-mantiq \"%s/tree_sitter_helper.c\" -Wl,-rpath,\"%s\" -o \"%s\" -lm%s 2>&1" to cstr, opt_flag, ll_path, lib_dir, lib_dir, lib_dir, out_file, extra_flags_c, opt_flag, ll_path, lib_dir, lib_dir, lib_dir, out_file, extra_flags_c, opt_flag, ll_path, lib_dir, lib_dir, lib_dir, out_file, extra_flags_c)
         res = -1
         if no_libc and not target.is_wasm() and not target.is_python_ext():
             // Phase 5 freestanding link (spec 0031): no crt, no libc, no

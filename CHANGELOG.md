@@ -6,7 +6,33 @@ are tagged (`v*`) and built by the release workflow (tag stamps
 `src/version.nz`, builds the toolchain, packages deb/rpm/archlinux, and
 publishes the GitHub Release + apt repo).
 
-## [Unreleased]
+## [0.3.0] — 2026-12-12
+
+The compiler-speed release: development builds 2.5× faster out of the
+box, opt-in per-module compilation with a parallel backend and a warm
+object cache, and the faster system-clang backend — plus the JIT/REPL
+signature cache and a batch of string/dict/field-access IR fixes.
+
+### Added — build pipeline
+
+- `--per-module`: one `.ll` per loaded module with cross-module
+  stub-declares, per-unit object compiles, one final link. Cross-unit
+  correctness is handled explicitly: drop glue is defined in exactly
+  one unit (declares elsewhere), runtime glue skips functions the
+  program itself defines (std.mem's allocator), module-level String
+  globals NUL-terminate at their truncation point, and local
+  initializers are emitted in every unit.
+- Parallel per-unit backend compiles behind `--per-module`: a bounded
+  fork/exec pool (width `min(nproc, 4)`, capped by
+  `MemAvailable/300MB`, overridable with `NIZAM_PM_JOBS`), big-units-
+  first scheduling, units reaped via `waitpid(-1)`. Release
+  self-compile 96s → 44s on 2 cores.
+- Per-unit object cache: content-hash `.o` reuse under
+  `.mantiq_cache/pmobj/` (key pins the compiler generation + opt mode).
+  Warm rebuilds reuse every unchanged unit with a byte-identical
+  output binary; `--no-cache` bypasses entirely.
+- Batch builds write `modsig_<hash>.sig` module interface texts
+  (skip-if-exists) — the foundation for incremental lower/sema skip.
 
 ### Changed — build modes
 
@@ -14,6 +40,12 @@ publishes the GitHub Release + apt repo).
   (self-compile 109s → 44s, 2.5×). `--release` restores `-O2`/`-Oz`;
   `--debug` is unchanged (`-O0 -g`). Release chain scripts are pinned
   to `--release`, so release artifacts are unaffected.
+- System `clang` is preferred over `zig cc` in native backends
+  (~3× faster invocation startup, measured 44.1s vs 47.8s on the
+  release per-module self-compile) — gated on clang ≥ 15, since older
+  clang rejects opaque-pointer IR (ubuntu-22.04's stock clang is 14);
+  `zig cc` and `gcc` remain as fallbacks; wasm32-wasi and
+  aarch64-freestanding links still use zig.
 
 ### Added — JIT / REPL
 
