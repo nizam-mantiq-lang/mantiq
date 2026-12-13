@@ -355,13 +355,13 @@ Documented in `docs/jit-design.md` (self-JIT addendum). In order:
     gen2 (built by the compiler it ships) with a version-stamp check,
     and commits gen2 back as the next seed
   - nfpm version hardcoded → stamped from the tag in CI
-- [ ] **Stale v0.2.0 release assets**: the failed first run attached
-  mis-stamped 0.1.0-named packages to the v0.2.0 GitHub Release
-  (nizam_0.1.0_amd64.deb, nizam-0.1.0-1.x86_64.rpm,
-  nizam-0.1.0-1-x86_64.pkg.tar.zst). Deleting release assets needs an
-  authenticated `gh api -X DELETE repos/.../releases/assets/<id>` —
-  manual cleanup (the apt repo is clean; only the GitHub Release page
-  shows them).
+- [x] **Stale v0.2.0 release assets** (VERIFIED CLEAN 2026-12-13): the
+  v0.2.0 GitHub Release now carries ONLY correctly-stamped 0.2.0
+  assets (nizam_0.2.0_amd64.deb, nizam-0.2.0-1.x86_64.rpm,
+  nizam-0.2.0-1-x86_64.pkg.tar.zst, nizam-0.2.0-linux-x86_64.tar.gz) —
+  the mis-stamped 0.1.0-named packages from the failed first run are
+  gone (cleaned up / replaced by the later SONAME-fix rerun).
+  Verified via `gh release view v0.2.0 --json assets`.
 - [ ] **AUR push** (one-time, manual): PKGBUILD ready in
   `packaging/aur/PKGBUILD` — needs an AUR account; commands in the
   file header.
