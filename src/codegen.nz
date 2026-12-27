@@ -17792,8 +17792,16 @@ struct LLVMCodegen:
             append_cstr(ref (deref self).main_out, slot to cstr)
             append_cstr(ref (deref self).main_out, "\n")
             return reg
-        let elem_type as String = self.index_value_llvm(node)
+        // Issue #5: emit the ADDRESS first — emit_index_addr emits the
+        // collection expression, whose MemberExpr special cases
+        // (e.g. String.data → ptr[u8]) SET the inferred types that
+        // index_value_llvm reads. Computing the load type beforehand
+        // saw a None collection type and fell back to the IndexExpr's
+        // own inference ("ptr"), while the GEP inside emit_index_addr
+        // resolved AFTER the side effect ("i8") — mismatched
+        // `getelementptr i8` + `load ptr` (invalid IR / silent garbage).
         let elem_ptr as ptr[u8] = self.emit_index_addr(node)
+        let elem_type as String = self.index_value_llvm(node)
         let reg as ptr[u8] = self.fresh_temp()
         append_cstr(ref (deref self).main_out, "  ")
         append_cstr(ref (deref self).main_out, reg to cstr)
