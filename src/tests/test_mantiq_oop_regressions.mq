@@ -303,6 +303,40 @@ fn test_ctor_calls_init():
     return True
 
 
+// ── Section 10: inherited method calls resolve through the base chain
+// (issue #17) — the mangled target falls back to <Base>_<method> when the
+// static receiver type never emitted it; own methods still win (overrides).
+class GreeterBase:
+    fn greet(self) as i32:
+        return 7
+
+
+class GreeterMid(GreeterBase):
+    var w as i32
+
+
+class GreeterLeaf(GreeterMid):
+    var x as i32
+
+
+class GreeterTop(GreeterMid):
+    var t as i32
+    fn greet(self) as i32:
+        return (deref self).t + 100
+
+
+fn test_inherited_method_calls():
+    printf("[TEST] Testing inherited method calls...\n" to cstr)
+    let m as GreeterMid = GreeterMid()
+    assert_true((deref m).greet() == 7 to i32, "one-level inherited method" to cstr)
+    let lf as GreeterLeaf = GreeterLeaf()
+    assert_true((deref lf).greet() == 7 to i32, "two-level inherited method" to cstr)
+    let tp as GreeterTop = GreeterTop()
+    assert_true((deref tp).greet() == 100 to i32, "own method wins over base" to cstr)
+    printf("  [PASS] inherited method calls resolve via __base_ chain.\n" to cstr)
+    return True
+
+
 // ── Main Entry ───────────────────────────────────────────────────────────────
 fn main() -> i32:
     printf("============================================================\n" to cstr)
@@ -319,8 +353,9 @@ fn main() -> i32:
     let t7 as bool = test_deref_value_collection_receiver()
     let t8 as bool = test_cls_member_diagnostic()
     let t9 as bool = test_ctor_calls_init()
+    let t10 as bool = test_inherited_method_calls()
 
-    if t1 and t2 and t3 and t4 and t5 and t6 and t7 and t8 and t9:
+    if t1 and t2 and t3 and t4 and t5 and t6 and t7 and t8 and t9 and t10:
         printf("============================================================\n" to cstr)
         printf("All Mantiq OOP regression tests PASSED!\n" to cstr)
         printf("============================================================\n" to cstr)

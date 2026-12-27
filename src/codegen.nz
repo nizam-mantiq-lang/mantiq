@@ -10260,6 +10260,38 @@ struct LLVMCodegen:
                 let _ as i32 = sprintf(fn_buf, "%s_%s" to cstr, s_nm.data to cstr, method_name.data to cstr)
                 fn_target_name = String.make(fn_buf to cstr)
                 free(fn_buf to ptr)
+                // Issue #17: inherited method calls — the receiver's static
+                // type names the mangled target (Derived_greet), but the
+                // method may live on a BASE class. Walk the __base_ chain
+                // when the static target was never emitted; own methods win
+                // (the walk only runs on a miss), so overrides dispatch to
+                // the derived definition.
+                if (not (deref self).defined_functions.has(fn_target_name)) and (not (deref self).program_functions.has(fn_target_name)):
+                    let ib_sb0 as StringBuilder = StringBuilder.make()
+                    append_cstr(ref ib_sb0, "__base_" to cstr)
+                    append_str(ref ib_sb0, s_nm)
+                    var ib_cur as String = ib_sb0.to_string()
+                    ib_sb0.deinit()
+                    var ib_hit as bool = False
+                    var ib_depth as i64 = 0 to i64
+                    while (deref self).type_aliases.has(ib_cur) and not ib_hit and ib_depth < 16 to i64:
+                        let ib_par as String = (deref self).type_aliases[ib_cur]
+                        let ib_sb as StringBuilder = StringBuilder.make()
+                        append_str(ref ib_sb, ib_par)
+                        append_cstr(ref ib_sb, "_" to cstr)
+                        append_str(ref ib_sb, method_name)
+                        let ib_cand as String = ib_sb.to_string()
+                        ib_sb.deinit()
+                        if (deref self).defined_functions.has(ib_cand) or (deref self).program_functions.has(ib_cand):
+                            fn_target_name = ib_cand
+                            ib_hit = True
+                        else:
+                            let ib_sb2 as StringBuilder = StringBuilder.make()
+                            append_cstr(ref ib_sb2, "__base_" to cstr)
+                            append_str(ref ib_sb2, ib_par)
+                            ib_cur = ib_sb2.to_string()
+                            ib_sb2.deinit()
+                        ib_depth = ib_depth + 1 to i64
 
                 // Monomorphised static calls: `FrozenSet.from_set(ref sup)`
                 // resolves to the erased def, but a specialised def
