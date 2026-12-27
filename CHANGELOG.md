@@ -6,6 +6,42 @@ are tagged (`v*`) and built by the release workflow (tag stamps
 `src/version.nz`, builds the toolchain, packages deb/rpm/archlinux, and
 publishes the GitHub Release + apt repo).
 
+## [0.3.1] — 2026-12-27
+
+The bug-fix release: five correctness fixes found while hand-porting the
+PyThra GUI toolkit to Mantiq (nizam-mantiq-lang/pythra-mantiq) — each with
+a minimal repro, all gated by the 53-test suite on the `.175` box.
+
+### Fixed
+
+- **Stdlib resolution** (#1): the distribution fallback probed only
+  `NIZAM_STD_PATH` or `compiler_lib_dir()`, so a stale user-local install
+  in `~/.local/lib/mantiq` silently shadowed the packaged stdlib
+  (duplicate struct declarations against a newer compiler). Candidate
+  roots are now tried in priority order in two passes: `NIZAM_STD_PATH` >
+  `compiler_lib_dir()` > `~/.local/lib/mantiq` > `/usr/local/lib/mantiq` >
+  `/usr/lib/mantiq`; pass 1 requires `<root>/std/VERSION` to match the
+  compiler version (marker-less stale installs are skipped), pass 2 is the
+  legacy behavior. `std/VERSION` ships in the packages and is stamped by
+  the release workflow.
+- **Stack limit** (#2): compiling any std-importing program segfaulted
+  silently on the default 8 MB stack (deep frontend recursion). The
+  compiler now raises its stack soft limit to the hard limit at startup.
+- **Chained member access** (#3): `(deref f).root.build_kind` GEP'd the
+  struct field offset off the ADDRESS of the pointer slot instead of the
+  stored value — reads returned adjacent-memory garbage and writes
+  corrupted it. The member-lvalue path now loads the pointer value first
+  when the object is a pointer-typed member expression.
+- **cstr dict keys** (#4): a cstr key expression on a String-keyed dict
+  (`d.has("k" to cstr)`) hashed the alloca slot (24 bytes of stack
+  starting at an 8-byte pointer) while the insert path hashed the String
+  struct — lookups silently never matched. Cstr keys are now converted to
+  the `{ptr, len, cap}` storage form via `strlen` at both key sites.
+- **Global String field indexing** (#5): `V.data[i]` on an imported
+  global String emitted `getelementptr i8` + `load ptr` (invalid IR).
+  The index load type is now resolved after the address emission — the
+  point where the collection's inferred type is set.
+
 ## [0.3.0] — 2026-12-12
 
 The compiler-speed release: development builds 2.5× faster out of the
