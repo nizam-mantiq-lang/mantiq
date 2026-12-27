@@ -249,6 +249,26 @@ fn test_deref_value_collection_receiver():
     return True
 
 
+// ── Section 8: member access on `cls` is diagnosed (issue #10) ──────────────
+// Regression: @classmethod parses but has no class-level storage — `cls.attr`
+// read AND write compiled through the Any-box + Node/String heuristics
+// (invalid IR: '{ptr,i64,i64}' vs 'ptr'). Now: E0315 with guidance. A class
+// attribute default (`var r as ptr[F8] = ref F8()`) stays clean.
+fn test_cls_member_diagnostic():
+    printf("[TEST] Testing E0315: cls member access in @classmethod...\n" to cstr)
+    let bad_w as cstr = "class F8:\n    var tag as i32\n\nclass W8:\n    var r as ptr[F8]\n    @classmethod\n    fn set_r(cls, f as F8):\n        cls.r = ref f\n" to cstr
+    let has_err as bool = check_code_has_error(bad_w, "E0315" to cstr)
+    assert_true(has_err, "Expected E0315 for cls attribute write in @classmethod" to cstr)
+    let bad_r as cstr = "class F8:\n    var tag as i32\n\nclass W8:\n    var r as ptr[F8]\n    @classmethod\n    fn get_r(cls) as ptr[F8]:\n        return cls.r\n" to cstr
+    let has_err2 as bool = check_code_has_error(bad_r, "E0315" to cstr)
+    assert_true(has_err2, "Expected E0315 for cls attribute read in @classmethod" to cstr)
+    let ok_default as cstr = "class F8:\n    var tag as i32\n\nclass W8:\n    var r as ptr[F8] = ref F8()\n" to cstr
+    let clean as bool = check_code_valid(ok_default)
+    assert_true(clean, "Class attribute default (ref F8()) must stay clean" to cstr)
+    printf("  [PASS] cls member access diagnosed (E0315); attribute defaults clean.\n" to cstr)
+    return True
+
+
 // ── Main Entry ───────────────────────────────────────────────────────────────
 fn main() -> i32:
     printf("============================================================\n" to cstr)
@@ -263,8 +283,9 @@ fn main() -> i32:
     let t5 as bool = test_undeclared_field_diagnostic()
     let t6 as bool = test_collections_import_diagnostic()
     let t7 as bool = test_deref_value_collection_receiver()
+    let t8 as bool = test_cls_member_diagnostic()
 
-    if t1 and t2 and t3 and t4 and t5 and t6 and t7:
+    if t1 and t2 and t3 and t4 and t5 and t6 and t7 and t8:
         printf("============================================================\n" to cstr)
         printf("All Mantiq OOP regression tests PASSED!\n" to cstr)
         printf("============================================================\n" to cstr)

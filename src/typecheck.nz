@@ -2944,6 +2944,35 @@ struct TypeChecker:
         elif nt == NodeType.MemberExpr:
             let obj_t as ptr[Type] = self.typecheck_node(node_left(node))
             let obj_kind as TypeKind = (deref obj_t).kind
+            // Issue #10: the `cls` receiver of a @classmethod. The decorator
+            // parses but has NO class-level storage: an unannotated `cls`
+            // parameter types as Any/Unknown, and member access on it
+            // compiles through the Any-box + Node/String heuristics —
+            // invalid IR on reads AND writes. Diagnose instead. Gated on a
+            // class-body context + unresolved receiver type so ordinary
+            // variables (even named cls) are untouched.
+            if (deref self).current_struct_type != None to ptr[Type] and (obj_kind == TypeKind.Any or obj_kind == TypeKind.Unknown):
+                let cls_obj10 as ptr[Node] = node_left(node)
+                var cls_hit10 as bool = False
+                if cls_obj10 != None to ptr[Node] and node_kind(cls_obj10) == NodeType.Identifier:
+                    let cls_n10 as String = node_name(cls_obj10)
+                    if cls_n10.data != None to ptr[u8] and strcmp(cls_n10.data to cstr, "cls" to cstr) == 0:
+                        cls_hit10 = True
+                elif cls_obj10 != None to ptr[Node] and node_kind(cls_obj10) == NodeType.UnaryExpr:
+                    let cls_op10 as String = node_op(cls_obj10)
+                    if cls_op10.data != None to ptr[u8] and strcmp(cls_op10.data to cstr, "deref" to cstr) == 0:
+                        let cls_in10 as ptr[Node] = node_left(cls_obj10)
+                        if cls_in10 != None to ptr[Node] and node_kind(cls_in10) == NodeType.Identifier:
+                            let cls_in_n10 as String = node_name(cls_in10)
+                            if cls_in_n10.data != None to ptr[u8] and strcmp(cls_in_n10.data to cstr, "cls" to cstr) == 0:
+                                cls_hit10 = True
+                if cls_hit10:
+                    let d10 as ptr[Diagnostic] = (deref (deref self).sema).report_error_node("E0315" to cstr, String.make("member access on `cls` — @classmethod has no class-level storage" to cstr), node)
+                    if d10 != None to ptr[Diagnostic]:
+                        d10.set_explanation(String.make("@classmethod parses but class-level attribute storage is not implemented: `cls` compiles as an untyped box and member access falls through to heuristics (invalid IR). Tracked as a feature request." to cstr))
+                        d10.add_help(String.make("Use instance fields (set via __init__), or a module-level global for state shared across instances." to cstr))
+                    ret_type = make_type(TypeKind.Any)
+                    return ret_type
             if obj_kind == TypeKind.String or obj_kind == TypeKind.List or obj_kind == TypeKind.Dict:
                 let prop_n as String = node_name(node)
                 if prop_n.data != None to ptr[u8]:
