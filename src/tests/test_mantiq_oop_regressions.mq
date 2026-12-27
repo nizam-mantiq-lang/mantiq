@@ -2,10 +2,80 @@
 from std.collections import List
 from std.string import String
 
+import error
+from error import Diagnostic, DiagnosticEngine
+import lower
+from lower import Lowerer, make_lowerer_mantiq_from_cstr
+import sema
+from sema import Sema
+import symbols
+from symbols import LanguageMode, Node, NodeType, Span, Symbol, node_declarations, node_kind, node_name
+import typecheck
+from typecheck import TypeChecker
+
 // ── C FFI Declarations ───────────────────────────────────────────────────────
 extern fn printf(format as cstr, ...) as i32
 extern fn exit(code as i32)
 extern fn strcmp(s1 as cstr, s2 as cstr) as i32
+
+
+// ── Helpers for Semantic Diagnostic Verification (issue #7 tests) ───────────
+fn check_code_has_error(src as cstr, expected_code as cstr) as bool:
+    let lr as ptr[Lowerer] = make_lowerer_mantiq_from_cstr(src, "oop_regr_test.mq" to cstr)
+    let root as ptr[Node] = (deref lr).lower_source()
+    if root == None to ptr[Node]:
+        return False
+    let engine as ptr[DiagnosticEngine] = make[DiagnosticEngine](1 to usize) to ptr[DiagnosticEngine]
+    engine.init()
+    engine.register_source(String.make("oop_regr_test.mq"), String.make(src))
+
+    let s as ptr[Sema] = make[Sema](1 to usize) to ptr[Sema]
+    (deref s).init_sema("oop_regr_test.mq" to cstr)
+    (deref s).engine = engine
+    (deref s).mode = LanguageMode.Mantiq
+    s.declare_pass(root)
+    s.resolve_pass(root)
+
+    let tc as ptr[TypeChecker] = make[TypeChecker](1 to usize) to ptr[TypeChecker]
+    tc.init_tc(s)
+    tc.typecheck_node(root)
+
+    let diag_list as List[ptr[Diagnostic]] = (deref engine).diagnostics
+    let count as i64 = diag_list.length()
+    var i as i64 = 0 to i64
+    while i < count:
+        let d as ptr[Diagnostic] = diag_list[i]
+        if d != None to ptr[Diagnostic]:
+            let code_opt as ptr[OptionLayout] = (ref (deref d).code) to ptr[OptionLayout]
+            if (deref code_opt).has_val == 1 to u8 and (deref code_opt).val_ptr != None to ptr[u8]:
+                let str_p as ptr[String] = (deref code_opt).val_ptr to ptr[String]
+                if strcmp((deref str_p).data to cstr, expected_code) == 0:
+                    return True
+        i = i + 1 to i64
+    return False
+
+
+fn check_code_valid(src as cstr) as bool:
+    let lr as ptr[Lowerer] = make_lowerer_mantiq_from_cstr(src, "oop_regr_valid.mq" to cstr)
+    let root as ptr[Node] = (deref lr).lower_source()
+    if root == None to ptr[Node]:
+        return False
+    let engine as ptr[DiagnosticEngine] = make[DiagnosticEngine](1 to usize) to ptr[DiagnosticEngine]
+    engine.init()
+    engine.register_source(String.make("oop_regr_valid.mq"), String.make(src))
+
+    let s as ptr[Sema] = make[Sema](1 to usize) to ptr[Sema]
+    (deref s).init_sema("oop_regr_valid.mq" to cstr)
+    (deref s).engine = engine
+    (deref s).mode = LanguageMode.Mantiq
+    s.declare_pass(root)
+    s.resolve_pass(root)
+
+    let tc as ptr[TypeChecker] = make[TypeChecker](1 to usize) to ptr[TypeChecker]
+    tc.init_tc(s)
+    tc.typecheck_node(root)
+
+    return (deref engine).has_errors() == False
 
 
 // ── Test Assertions ──────────────────────────────────────────────────────────
@@ -122,6 +192,26 @@ fn test_chained_ctor():
     return True
 
 
+// ── Section 5: undeclared self-field assignments are diagnosed (issue #7) ───
+// Regression: `(deref self).name = v` without a declared `var name` compiled
+// the field as a String handle by default — an i32 store emitted invalid IR
+// silently. Now: E0315 with an actionable help message; declared and
+// inherited fields stay clean.
+fn test_undeclared_field_diagnostic():
+    printf("[TEST] Testing E0315: Undeclared self-field assignment...\n" to cstr)
+    let bad as cstr = "class Zed5:\n    fn __init__(self, n as i32):\n        (deref self).name = n\n" to cstr
+    let has_err as bool = check_code_has_error(bad, "E0315" to cstr)
+    assert_true(has_err, "Expected E0315 for undeclared self-field assignment" to cstr)
+    let good as cstr = "class Zed5:\n    var name as i32\n    fn __init__(self, n as i32):\n        (deref self).name = n\n" to cstr
+    let clean as bool = check_code_valid(good)
+    assert_true(clean, "Declared self-field assignment must stay clean" to cstr)
+    let inh as cstr = "class BaseZ5:\n    var v as i32\n\nclass SubZ5(BaseZ5):\n    fn init_z(self):\n        (deref self).v = 1 to i32\n" to cstr
+    let clean2 as bool = check_code_valid(inh)
+    assert_true(clean2, "Inherited declared field must stay clean" to cstr)
+    printf("  [PASS] undeclared self-field assignment rejected (E0315); declared/inherited clean.\n" to cstr)
+    return True
+
+
 // ── Main Entry ───────────────────────────────────────────────────────────────
 fn main() -> i32:
     printf("============================================================\n" to cstr)
@@ -132,8 +222,10 @@ fn main() -> i32:
     let t1 as bool = test_str_alias()
     let t2 as bool = test_single_letter_classes()
     let t3 as bool = test_pythonic_features()
+    let t4 as bool = test_chained_ctor()
+    let t5 as bool = test_undeclared_field_diagnostic()
 
-    if t1 and t2 and t3:
+    if t1 and t2 and t3 and t4 and t5:
         printf("============================================================\n" to cstr)
         printf("All Mantiq OOP regression tests PASSED!\n" to cstr)
         printf("============================================================\n" to cstr)

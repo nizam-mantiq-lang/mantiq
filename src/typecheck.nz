@@ -907,6 +907,82 @@ struct TypeChecker:
                 return make_union_type(String.make(name))
         return make_struct_type(String.make(name))
 
+    // Issue #7: validate that an assignment target `(deref self).field` (or
+    // `self.field`) names a field DECLARED in the enclosing class or one of
+    // its bases. Codegen's heuristic field table defaults unregistered
+    // fields to a String handle, so assigning e.g. an i32 to an undeclared
+    // field emitted invalid IR silently. Returns 1 when a diagnostic fired.
+    public fn check_self_field_declared(self as ptr[TypeChecker], member as ptr[Node]) as i32:
+        let obj7 as ptr[Node] = node_left(member)
+        if obj7 == None to ptr[Node]:
+            return 0
+        var is_self_member as bool = False
+        if node_kind(obj7) == NodeType.Identifier:
+            if node_name(obj7).data != None to ptr[u8] and strcmp(node_name(obj7).data to cstr, "self" to cstr) == 0:
+                is_self_member = True
+        elif node_kind(obj7) == NodeType.UnaryExpr:
+            let op7 as String = node_op(obj7)
+            if op7.data != None to ptr[u8] and strcmp(op7.data to cstr, "deref" to cstr) == 0:
+                let inner7 as ptr[Node] = node_left(obj7)
+                if inner7 != None to ptr[Node] and node_kind(inner7) == NodeType.Identifier and node_name(inner7).data != None to ptr[u8] and strcmp(node_name(inner7).data to cstr, "self" to cstr) == 0:
+                    is_self_member = True
+        if not is_self_member:
+            return 0
+        let c_t7 as ptr[Type] = (deref self).current_struct_type
+        if c_t7 == None to ptr[Type]:
+            return 0
+        let c_n7 as String = (deref c_t7).name
+        if c_n7.data == None to ptr[u8] or c_n7.len == 0 to usize:
+            return 0
+        let fld7 as String = node_name(member)
+        if fld7.data == None to ptr[u8]:
+            return 0
+        // Walk the class/base chain (bases live in ClassDeclData.target —
+        // same pattern as the subclass check above) looking for a declared
+        // field of this name.
+        var sym7 as ptr[Symbol] = (deref (deref self).sema).lookup_symbol(c_n7)
+        var found7 as bool = False
+        var depth7 as i64 = 0
+        while sym7 != None to ptr[Symbol] and not found7 and depth7 < 16 to i64:
+            let decl7 as ptr[Node] = (deref sym7).decl_node
+            if decl7 == None to ptr[Node] or (node_kind(decl7) != NodeType.ClassDecl and node_kind(decl7) != NodeType.StructDecl):
+                sym7 = None to ptr[Symbol]
+            else:
+                let decls7 as List[ptr[Node]] = node_declarations(decl7)
+                var di7 as i64 = 0
+                while di7 < decls7.length():
+                    let d7 as ptr[Node] = decls7[di7]
+                    if d7 != None to ptr[Node] and (node_kind(d7) == NodeType.FieldDecl or node_kind(d7) == NodeType.VarDecl):
+                        if node_name(d7).data != None to ptr[u8] and strcmp(node_name(d7).data to cstr, fld7.data to cstr) == 0:
+                            found7 = True
+                    di7 = di7 + 1
+                if not found7 and node_kind(decl7) == NodeType.ClassDecl:
+                    let base7 as String = node_target(decl7)
+                    if base7.len > 0 to usize:
+                        sym7 = (deref (deref self).sema).lookup_symbol(base7)
+                    else:
+                        sym7 = None to ptr[Symbol]
+                else:
+                    sym7 = None to ptr[Symbol]
+            depth7 = depth7 + 1
+        if not found7:
+            let ub7 as StringBuilder = StringBuilder.make()
+            ub7.append("field `" to cstr)
+            ub7.append(fld7.data to cstr)
+            ub7.append("` is not declared in class `" to cstr)
+            ub7.append(c_n7.data to cstr)
+            ub7.append("`" to cstr)
+            let d7 as ptr[Diagnostic] = (deref (deref self).sema).report_error_node("E0315" to cstr, ub7.to_string(), member)
+            if d7 != None to ptr[Diagnostic]:
+                d7.set_explanation(String.make("Assignments to self fields must name a declared field. Codegen's heuristic field table defaults unregistered fields to a String handle, so a differently typed store compiles to invalid IR." to cstr))
+                let hb7 as StringBuilder = StringBuilder.make()
+                hb7.append("Add `public var " to cstr)
+                hb7.append(fld7.data to cstr)
+                hb7.append(" as T` to the class body (or to a base class)." to cstr)
+                d7.add_help(hb7.to_string())
+            return 1
+        return 0
+
     public fn resolve_type_annotation(
         self as ptr[TypeChecker],
         annot as ptr[TypeAnnotation],
@@ -1916,6 +1992,12 @@ struct TypeChecker:
                 // outside REPL sessions).
                 if node_kind(left) == NodeType.Identifier:
                     let _rw as i32 = (deref (deref self).sema).repl_maybe_rewrite(left)
+                // Issue #7: assignment to an undeclared self field inside a
+                // class method compiles the field as a String handle by
+                // default — a differently typed store emits invalid IR
+                // silently. Fail loudly with an actionable diagnostic.
+                if node_kind(left) == NodeType.MemberExpr:
+                    let _f7 as i32 = self.check_self_field_declared(left)
                 let left_t as ptr[Type] = self.typecheck_node(left)
                 if left_t != None to ptr[Type]:
                     if node_kind(right) == NodeType.NumberLiteral:
