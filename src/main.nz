@@ -79,6 +79,25 @@ extern fn memcpy(dest as ptr, src as ptr, n as usize) as ptr
 extern fn access(path as cstr, mode as i32) as i32
 
 
+// ── Issue #2: raise the stack soft limit to the hard limit at startup ───────
+// The frontend recursion overflows the default 8 MB stack when parsing the
+// std modules (silent SIGSEGV). Raising the soft limit up to the hard limit
+// is always permitted without privileges; best-effort, ignore failures.
+fn raise_stack_limit():
+    extern fn getrlimit(resource as i32, rlim as ptr[u64]) as i32
+    extern fn setrlimit(resource as i32, rlim as ptr[u64]) as i32
+    // struct rlimit { u64 cur; u64 max; } — RLIMIT_STACK = 3 on Linux
+    let rl as ptr[u64] = malloc(16 to usize) to ptr[u64]
+    if rl != None to ptr[u64]:
+        if getrlimit(3 to i32, rl) == 0 to i32:
+            let cur as u64 = rl[0]
+            let max as u64 = rl[1]
+            if max > cur:
+                rl[0] = max
+                let _ as i32 = setrlimit(3 to i32, rl)
+        free(rl to ptr)
+
+
 // ── Milestone D: native ports of the last runtime.c functions ────────────────
 // Everything here was previously resolved from runtime.c at link time.
 // These are TU-local definitions: the compiler binary carries its own
@@ -2771,6 +2790,7 @@ fn start_repl(
 
 
 fn main(argc as i32, argv as ptr[cstr]) as i32:
+    raise_stack_limit()
     var default_mode as i32 = LanguageMode.Mantiq to i32
     var bin_name as cstr = "mantiq" to cstr
     if argc >= 1 and str_contains(get_arg(argv, 0 to i32), "nizam" to cstr):
