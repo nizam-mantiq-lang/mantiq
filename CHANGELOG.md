@@ -6,6 +6,22 @@ are tagged (`v*`) and built by the release workflow (tag stamps
 `src/version.nz`, builds the toolchain, packages deb/rpm/archlinux, and
 publishes the GitHub Release + apt repo).
 
+## [0.3.4] — 2026-12-27
+
+The Mantiq-OOP completion release: inherited method calls from the PyThra
+port (nizam-mantiq-lang/pythra-mantiq, `mtq/` slice) — chain-gated 54/54.
+
+### Fixed
+
+- **Inherited method calls** (#17): member calls mangled against the
+  receiver's STATIC type (`Derived_greet`) were emitted even when the
+  method was defined only on a base — the link failed with "use of
+  undefined value". The call target now falls back through the
+  `__base_` chain when the static mangled name was never emitted; own
+  methods win (the walk runs only on a miss), so overrides dispatch to
+  the derived definition, and multi-level chains walk transitively.
+  Regression section 10 (runtime): one-level, two-level, override-wins.
+
 ## [0.3.3] — 2026-12-27
 
 The Mantiq-OOP release: constructor semantics and inherited-class fixes
