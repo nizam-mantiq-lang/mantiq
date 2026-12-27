@@ -6,6 +6,39 @@ are tagged (`v*`) and built by the release workflow (tag stamps
 `src/version.nz`, builds the toolchain, packages deb/rpm/archlinux, and
 publishes the GitHub Release + apt repo).
 
+## [0.3.2] — 2026-12-27
+
+The Mantiq-mode bug-fix release: five OOP/codegen fixes from the PyThra GUI
+toolkit porting effort (nizam-mantiq-lang/pythra-mantiq), each with a minimal
+repro, plus a new gated regression suite
+(`test_mantiq_oop_regressions.mq` — the suite gate is now 54 tests).
+
+### Fixed
+
+- **Chained constructor calls** (#6): `Cls().method()` typed the ctor
+  temporary as the Any box (the Identifier typecheck covered Struct but not
+  Class), so method calls on ctor results emitted invalid IR. Class
+  identifiers at call sites now resolve to declared instance types.
+- **Undeclared self fields** (#7): `(deref self).name = v` without a
+  declared `var name` compiled through the heuristic String-handle default
+  (invalid IR for non-String values). Self-member assignments now validate
+  against declared fields across the base chain (E0315 + guidance).
+  Implicit field creation (Python parity) tracked as #13.
+- **Dict/set without the import** (#8): dict literals and Dict/Set ctors
+  emit `__mantiq_dict_*` runtime calls whose bodies live in
+  std/collections.nz — without the import the program failed at LINK with
+  "undefined symbol". Now E0315 with the import guidance.
+- **`cls` member access** (#10): `@classmethod` parses but has no
+  class-level storage; `cls.attr` reads AND writes fell through to the
+  Any-box + Node/String heuristics (invalid IR). Now E0315 with guidance
+  (instance fields / module-level globals); class-attribute defaults
+  (`= ref F()`) remain supported. Real class-level storage tracked as #14.
+- **Collection receivers on deref'd value locals** (#11):
+  `(deref l).append(...)` on a value-typed List passed the struct by value
+  where the runtime expects the storage slot address. List/Tuple/Dict
+  receivers now take the byval slot address like the other aggregate kinds;
+  the plain Pythonic forms (`l.append` on `let mut` locals) are unaffected.
+
 ## [0.3.1] — 2026-12-27
 
 The bug-fix release: five correctness fixes found while hand-porting the
