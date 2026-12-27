@@ -230,6 +230,25 @@ fn test_collections_import_diagnostic():
     return True
 
 
+// ── Section 7: (deref value-local).collection-method receivers (issue #11) ──
+// Regression: `(deref l).append(...)` on a value-typed List local passed the
+// struct by value where __mantiq_list_append expects the storage slot address
+// ('{ptr,i64,i64}' vs 'ptr'). The deref-receiver path now treats List/Tuple/
+// Dict like the other aggregate storage kinds (slot address). The plain
+// Pythonic forms (l.append / let mut l) keep working — asserted alongside.
+fn test_deref_value_collection_receiver():
+    printf("[TEST] Testing (deref value-local) collection method receiver...\n" to cstr)
+    let mut l as List[i64] = List[i64]()
+    (deref l).append(3 to i64)
+    (deref l).append(1 to i64)
+    assert_true(l.length() == 2 to i64, "deref-receiver append grew the list" to cstr)
+    let mut l2 as List[i64] = List[i64]()
+    l2.append(7 to i64)
+    assert_true(l2.length() == 1 to i64, "plain receiver append still works" to cstr)
+    printf("  [PASS] (deref value-local).append passes the slot address.\n" to cstr)
+    return True
+
+
 // ── Main Entry ───────────────────────────────────────────────────────────────
 fn main() -> i32:
     printf("============================================================\n" to cstr)
@@ -243,8 +262,9 @@ fn main() -> i32:
     let t4 as bool = test_chained_ctor()
     let t5 as bool = test_undeclared_field_diagnostic()
     let t6 as bool = test_collections_import_diagnostic()
+    let t7 as bool = test_deref_value_collection_receiver()
 
-    if t1 and t2 and t3 and t4 and t5 and t6:
+    if t1 and t2 and t3 and t4 and t5 and t6 and t7:
         printf("============================================================\n" to cstr)
         printf("All Mantiq OOP regression tests PASSED!\n" to cstr)
         printf("============================================================\n" to cstr)

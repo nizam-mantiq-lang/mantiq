@@ -9201,7 +9201,14 @@ struct LLVMCodegen:
                         var dr_agg as bool = False
                         if dr_t != None to ptr[Type]:
                             let dr_k as TypeKind = (deref dr_t).kind
-                            if dr_k == TypeKind.Struct or dr_k == TypeKind.Class or dr_k == TypeKind.Interface or dr_k == TypeKind.Union or dr_k == TypeKind.Enum:
+                            // Issue #11: List/Tuple/Dict are aggregate
+                            // STORAGE kinds too — `(deref l).append(...)` on a
+                            // value-typed local must pass the slot ADDRESS
+                            // (byval convention), not the loaded struct. The
+                            // kind list omitted them, so the receiver fell
+                            // into emit_expr and __mantiq_list_append got
+                            // '{ptr,i64,i64}' where it expects ptr.
+                            if dr_k == TypeKind.Struct or dr_k == TypeKind.Class or dr_k == TypeKind.Interface or dr_k == TypeKind.Union or dr_k == TypeKind.Enum or dr_k == TypeKind.List or dr_k == TypeKind.Tuple or dr_k == TypeKind.Dict:
                                 if strcmp(type_to_llvm(dr_t).data to cstr, "ptr" to cstr) != 0:
                                     dr_agg = True
                         if dr_agg:
