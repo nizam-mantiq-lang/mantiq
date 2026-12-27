@@ -8902,6 +8902,7 @@ struct LLVMCodegen:
                             let fa as ptr[Node] = get_node_decl(ref args, f_idx)
                             var fa_expr as ptr[Node] = fa
                             var fa_fnm as String = String.make("" to cstr)
+                            var fa_nomatch as bool = False
                             var actual_f_idx as i32 = f_idx to i32
                             if is_class_inst:
                                 actual_f_idx = (f_idx + 1 to i64) to i32
@@ -8920,6 +8921,46 @@ struct LLVMCodegen:
                                             let dy_ks as String = dy_k.to_string()
                                             if (deref self).struct_field_indices.has(dy_ks):
                                                 actual_f_idx = (deref self).struct_field_indices[dy_ks]
+                                            else:
+                                                // Inherited classes register
+                                                // fields under the BASE name —
+                                                // walk the __base_ chain (same
+                                                // fallback family as member
+                                                // reads) before giving up:
+                                                // Car(wheels=...) must still
+                                                // init the flattened base slot.
+                                                var bk_hit as bool = False
+                                                var bk_depth as i64 = 0 to i64
+                                                let bk_sb0 as StringBuilder = StringBuilder.make()
+                                                append_cstr(ref bk_sb0, "__base_" to cstr)
+                                                append_str(ref bk_sb0, c_name)
+                                                var bk_prefix as String = bk_sb0.to_string()
+                                                bk_sb0.deinit()
+                                                while (deref self).type_aliases.has(bk_prefix) and not bk_hit and bk_depth < 16 to i64:
+                                                    let bk_par as String = (deref self).type_aliases[bk_prefix]
+                                                    let bdy_sb as StringBuilder = StringBuilder.make()
+                                                    append_str(ref bdy_sb, bk_par)
+                                                    append_cstr(ref bdy_sb, "." to cstr)
+                                                    append_str(ref bdy_sb, deref f_arg_nm_p)
+                                                    let bdy_ks as String = bdy_sb.to_string()
+                                                    bdy_sb.deinit()
+                                                    if (deref self).struct_field_indices.has(bdy_ks):
+                                                        actual_f_idx = (deref self).struct_field_indices[bdy_ks]
+                                                        bk_hit = True
+                                                    else:
+                                                        let bk_sb2 as StringBuilder = StringBuilder.make()
+                                                        append_cstr(ref bk_sb2, "__base_" to cstr)
+                                                        append_str(ref bk_sb2, bk_par)
+                                                        bk_prefix = bk_sb2.to_string()
+                                                        bk_sb2.deinit()
+                                                    bk_depth = bk_depth + 1 to i64
+                                                if not bk_hit:
+                                                    // No field in the chain —
+                                                    // the insertvalue below is
+                                                    // skipped (fa_nomatch);
+                                                    // __init__ maps the arg if
+                                                    // it exists.
+                                                    fa_nomatch = True
                                             fa_fnm = String.make((deref f_arg_nm_p).data to cstr)
                                             dy_k.deinit()
                                     if f_r != None to ptr[Node]:
@@ -9004,31 +9045,40 @@ struct LLVMCodegen:
                                         fa_out_t = ft_val
                             ctor_regs.append(fa_v)
                             ctor_lls.append(fa_ll_str)
-                            let iv as ptr[u8] = self.fresh_temp()
-                            append_cstr(ref (deref self).main_out, "  ")
-                            append_cstr(ref (deref self).main_out, iv to cstr)
-                            append_cstr(ref (deref self).main_out, " = insertvalue %")
-                            append_str(ref (deref self).main_out, c_name)
-                            append_cstr(ref (deref self).main_out, " ")
-                            append_cstr(ref (deref self).main_out, cur_v to cstr)
-                            append_cstr(ref (deref self).main_out, ", ")
-                            if fa_use_str:
-                                if fa_out_t.len > 0 to usize:
-                                    append_str(ref (deref self).main_out, fa_out_t)
-                                    append_cstr(ref (deref self).main_out, " ")
-                                    append_cstr(ref (deref self).main_out, fa_out_v to cstr)
+                            // Issue #15 follow-up: a KWARG whose name matches
+                            // no field must not fall back to positional
+                            // insertion — the arg lands in an unrelated field
+                            // (children -> key) with a disagreeing type
+                            // (invalid insertvalue IR). Leave the field
+                            // zero-initialized; the auto-invoked __init__
+                            // (exact-arity, below) does the real mapping.
+                            // The value register was still collected above.
+                            if not fa_nomatch:
+                                let iv as ptr[u8] = self.fresh_temp()
+                                append_cstr(ref (deref self).main_out, "  ")
+                                append_cstr(ref (deref self).main_out, iv to cstr)
+                                append_cstr(ref (deref self).main_out, " = insertvalue %")
+                                append_str(ref (deref self).main_out, c_name)
+                                append_cstr(ref (deref self).main_out, " ")
+                                append_cstr(ref (deref self).main_out, cur_v to cstr)
+                                append_cstr(ref (deref self).main_out, ", ")
+                                if fa_use_str:
+                                    if fa_out_t.len > 0 to usize:
+                                        append_str(ref (deref self).main_out, fa_out_t)
+                                        append_cstr(ref (deref self).main_out, " ")
+                                        append_cstr(ref (deref self).main_out, fa_out_v to cstr)
+                                    else:
+                                        append_str(ref (deref self).main_out, fa_ll_str)
+                                        append_cstr(ref (deref self).main_out, " ")
+                                        append_cstr(ref (deref self).main_out, fa_v to cstr)
                                 else:
-                                    append_str(ref (deref self).main_out, fa_ll_str)
+                                    append_cstr(ref (deref self).main_out, fa_ll_cstr)
                                     append_cstr(ref (deref self).main_out, " ")
                                     append_cstr(ref (deref self).main_out, fa_v to cstr)
-                            else:
-                                append_cstr(ref (deref self).main_out, fa_ll_cstr)
-                                append_cstr(ref (deref self).main_out, " ")
-                                append_cstr(ref (deref self).main_out, fa_v to cstr)
-                            append_cstr(ref (deref self).main_out, ", ")
-                            append_i32(ref (deref self).main_out, actual_f_idx)
-                            append_cstr(ref (deref self).main_out, "\n")
-                            cur_v = iv
+                                append_cstr(ref (deref self).main_out, ", ")
+                                append_i32(ref (deref self).main_out, actual_f_idx)
+                                append_cstr(ref (deref self).main_out, "\n")
+                                cur_v = iv
                             f_idx = f_idx + 1 to i64
                         // Zero-arg ctor of a struct with a no-arg __init__:
                         // call it. Returning bare zeroinitializer leaves
@@ -9279,13 +9329,63 @@ struct LLVMCodegen:
                         let params_raw as List[ptr[Node]] = node_params(node)
                         let params as ptr[List[ptr[Node]]] = ref params_raw
                         let count as i64 = (deref params).length()
+                        // Issue #15 follow-up: super-call args must match the
+                        // target's DEFINE-side ABI — kwarg `name = value`
+                        // nodes unwrapped, logical param types from the
+                        // registration registries, owned-String conversion
+                        // for string literals, casts for width changes, and
+                        // byval spills for aggregates (the define ptr-ifies
+                        // them). Before this, args were typed from raw
+                        // inference: List/Key/str args went out as i64 or
+                        // by-value structs (invalid IR).
+                        var sup_sig as String = String.make("" to cstr)
+                        if (deref self).init_param_types.has(target_fn):
+                            sup_sig = ""
+                        elif (deref self).fn_sig_by_name.has(target_fn):
+                            sup_sig = (deref self).fn_sig_by_name[target_fn]
                         var p_i as i64 = 0 to i64
                         while p_i < count:
                             let arg_node as ptr[Node] = get_node_decl(params, p_i)
-                            let a_val as ptr[u8] = self.emit_expr(arg_node)
-                            var a_type as String = type_to_llvm(node_inferred_type(arg_node))
+                            var sup_val_node as ptr[Node] = arg_node
+                            if node_kind(arg_node) == NodeType.BinaryExpr:
+                                let sup_op as String = node_op(arg_node)
+                                if sup_op.data != None to ptr[u8] and strcmp(sup_op.data to cstr, "=" to cstr) == 0:
+                                    let sup_r as ptr[Node] = node_right(arg_node)
+                                    if sup_r != None to ptr[Node]:
+                                        sup_val_node = sup_r
+                            let a_val as ptr[u8] = self.emit_expr(sup_val_node)
+                            var a_type as String = type_to_llvm(node_inferred_type(sup_val_node))
                             if a_type.len == 0 to usize or strcmp(a_type.data to cstr, "void" to cstr) == 0:
                                 a_type = String.make("i32" to cstr)
+                            var sup_pt as String = String.make("" to cstr)
+                            if (deref self).init_param_types.has(target_fn):
+                                let sup_pl as List[String] = (deref self).init_param_types[target_fn]
+                                if p_i < sup_pl.length():
+                                    sup_pt = sup_pl[p_i]
+                            elif sup_sig.len > 0 to usize:
+                                sup_pt = self.sig_param_at(sup_sig, p_i + 1 to i64)
+                            if sup_pt.len > 0 to usize:
+                                if node_kind(sup_val_node) == NodeType.StringLiteral and is_struct_byval(sup_pt):
+                                    a_val = self.emit_string_owned_literal(sup_val_node, a_val, sup_pt)
+                                    a_type = sup_pt
+                                elif a_type.data != None to ptr[u8] and strcmp(sup_pt.data to cstr, a_type.data to cstr) != 0:
+                                    a_val = cast_field_value(self, a_val, a_type, sup_pt)
+                                    a_type = sup_pt
+                            if sup_pt.len > 0 to usize and is_struct_byval(sup_pt):
+                                let sup_spill as ptr[u8] = self.fresh_temp()
+                                append_cstr(ref (deref self).main_out, "  ")
+                                append_cstr(ref (deref self).main_out, sup_spill to cstr)
+                                append_cstr(ref (deref self).main_out, " = alloca ")
+                                append_str(ref (deref self).main_out, sup_pt)
+                                append_cstr(ref (deref self).main_out, "\n  store ")
+                                append_str(ref (deref self).main_out, sup_pt)
+                                append_cstr(ref (deref self).main_out, " ")
+                                append_cstr(ref (deref self).main_out, a_val to cstr)
+                                append_cstr(ref (deref self).main_out, ", ptr ")
+                                append_cstr(ref (deref self).main_out, sup_spill to cstr)
+                                append_cstr(ref (deref self).main_out, "\n")
+                                a_type = String.make("ptr" to cstr)
+                                a_val = sup_spill
                             append_cstr(ref arg_buf, ", ")
                             append_str(ref arg_buf, a_type)
                             append_cstr(ref arg_buf, " ")
@@ -18990,8 +19090,20 @@ struct LLVMCodegen:
                     append_str(ref fields_str, base_f_str)
                     append_str(ref all_fields_str, base_f_str)
                     var b_ci as usize = 0 to usize
+                    // Count TOP-LEVEL commas only: aggregate type strings
+                    // ("{ ptr, i64, i64 }") carry commas inside braces —
+                    // raw counting shifted the inherited class's own-field
+                    // indices (Container.padding registered 13 vs the emitted
+                    // layout's 7 → invalid GEPs). Same depth-guard pattern
+                    // as the __ft_ fan-out scan below.
+                    var b_depth as i64 = 0 to i64
                     while b_ci < base_f_str.len:
-                        if (deref ((base_f_str.data to usize + b_ci) to ptr[u8])) == 44 to u8:
+                        let b_ch as u8 = deref ((base_f_str.data to usize + b_ci) to ptr[u8])
+                        if b_ch == 123 to u8:
+                            b_depth = b_depth + 1 to i64
+                        elif b_ch == 125 to u8:
+                            b_depth = b_depth - 1 to i64
+                        elif b_ch == 44 to u8 and b_depth == 0 to i64:
                             field_idx = field_idx + 1 to i64
                         b_ci = b_ci + 1 to usize
                     field_idx = field_idx + 1 to i64
