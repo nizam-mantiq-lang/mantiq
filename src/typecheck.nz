@@ -1840,6 +1840,18 @@ struct TypeChecker:
                         let st21b as ptr[Type] = make_struct_type(String.make(name))
                         (deref st21b).is_declared = True
                         ret_type = st21b
+                    elif (deref sym).kind == SymbolKind.Class:
+                        // Issue #6: class identifiers at call sites must resolve to
+                        // the declared instance type (mirroring the Struct branch).
+                        // Without this, a chained ctor (`Zed().get_v()`) left the
+                        // call untyped (Any) and the method call allocas an Any-box
+                        // temporary instead of the %Zed slot. The Struct-callee arg
+                        // validation stays safe for classes: unknown-keyword and
+                        // out-of-range errors are gated on sd_validate38 (StructDecl
+                        // only), and the compat check fires only on matched fields.
+                        let st_cls6 as ptr[Type] = make_struct_type(String.make(name))
+                        (deref st_cls6).is_declared = True
+                        ret_type = st_cls6
                     elif (deref sym).kind == SymbolKind.Function:
                         if (deref sym).decl_node != None to ptr[Node]:
                             if node_kind((deref sym).decl_node) == NodeType.FunDecl:

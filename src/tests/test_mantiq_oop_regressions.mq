@@ -100,6 +100,28 @@ fn test_pythonic_features():
     return True
 
 
+// ── Section 4: chained constructor calls (issue #6) ─────────────────────────
+// Regression: class identifiers at call sites didn't resolve to an instance
+// type (the Identifier typecheck case covered Struct only), so
+// `Chainable().get_v()` typed the ctor temporary as the Any box and the
+// method call mismatched ('%Zed' vs '{ ptr, ptr }').
+class Chainable:
+    var v as i32
+    fn init_chain(self, v as i32):
+        (deref self).v = v
+    fn get_v(self) as i32:
+        return (deref self).v
+
+
+fn test_chained_ctor():
+    let x as i32 = Chainable(v = 5 to i32).get_v()
+    assert_true(x == 5 to i32, "chained kwargs ctor + method" to cstr)
+    let y as i32 = Chainable().get_v()
+    assert_true(y == 0 to i32, "chained zero-arg ctor + method" to cstr)
+    printf("  [PASS] chained constructor calls type the temporary.\n" to cstr)
+    return True
+
+
 // ── Main Entry ───────────────────────────────────────────────────────────────
 fn main() -> i32:
     printf("============================================================\n" to cstr)
