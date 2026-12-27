@@ -1362,6 +1362,9 @@ struct LLVMCodegen:
     public var fn_thunks_emitted as Dict[String, bool]
     public var defined_types as Dict[String, bool]
     public var external_decls as Dict[String, bool]
+    // Issue #4: strlen declare emitted for the cstr→String dict-key
+    // conversion (per unit; reset in generate()).
+    public var cstr_key_decl_emitted as bool
     public var auto_drops as Dict[usize, List[String]]
     public var var_slots as Dict[String, String]
     public var var_counts as Dict[String, i32]
@@ -1431,6 +1434,7 @@ struct LLVMCodegen:
         (deref self).closure_counter = 1
         (deref self).defined_types = Dict[String, bool]()
         (deref self).external_decls = Dict[String, bool]()
+        (deref self).cstr_key_decl_emitted = False
         (deref self).auto_drops = Dict[usize, List[String]]()
         (deref self).var_slots = Dict[String, String]()
         (deref self).var_counts = Dict[String, i32]()
@@ -3389,6 +3393,7 @@ struct LLVMCodegen:
             (deref self).defined_functions = Dict[String, bool]()
             (deref self).external_decls = Dict[String, bool]()
             (deref self).defined_types = Dict[String, bool]()
+            (deref self).cstr_key_decl_emitted = False
             // per-unit output buffers: the previous unit's IR must not
             // leak into this unit (duplicate type/fn definitions)
             (deref self).main_out = StringBuilder.make()
@@ -6717,6 +6722,23 @@ struct LLVMCodegen:
                     append_cstr(ref (deref self).main_out, obj_ptr to cstr)
                     append_cstr(ref (deref self).main_out, " to ptr\n")
                     ptr_temp = t_reg
+            // Issue #3: chained member base — when obj is itself a
+            // MEMBER expression of pointer type (e.g. (deref f).root in
+            // (deref f).root.build_kind), obj_ptr is the ADDRESS of the
+            // pointer slot, and the struct GEP below must be based on the
+            // stored VALUE. Without this load the GEP offsets the slot
+            // itself (reading adjacent memory — silent garbage on reads,
+            // memory corruption on writes). Value-nested members are
+            // unaffected: their obj_type_str is the struct type, not
+            // "ptr". Deref objects already carry the loaded value.
+            if not is_deref and node_kind(obj) == NodeType.MemberExpr and strcmp(obj_type_str.data to cstr, "ptr" to cstr) == 0:
+                let base_ld as ptr[u8] = self.fresh_temp()
+                append_cstr(ref (deref self).main_out, "  ")
+                append_cstr(ref (deref self).main_out, base_ld to cstr)
+                append_cstr(ref (deref self).main_out, " = load ptr, ptr ")
+                append_cstr(ref (deref self).main_out, obj_ptr to cstr)
+                append_cstr(ref (deref self).main_out, "\n")
+                ptr_temp = base_ld
             let call_obj_t as ptr[Type] = node_inferred_type(obj)
             if node_kind(obj) == NodeType.CallExpr and call_obj_t != None to ptr[Type] and (deref call_obj_t).kind == TypeKind.Struct:
                 if obj_ptr != None to ptr[u8] and (deref obj_ptr) == 37 to u8 and (deref call_obj_t).name.len > 0 to usize:
@@ -12086,6 +12108,12 @@ struct LLVMCodegen:
                 if widened != key_emit:
                     key_emit = widened
                     key_type = String.make("i64" to cstr)
+            // Issue #4: cstr key expression on a String-keyed dict — convert
+            // to the String struct storage form so the lookup hashes the
+            // same bytes the String-keyed insert path stored.
+            if (d_key_size == 24 to i64 or d_key_size == 12 to i64) and not is_str_key_val and strcmp(key_type.data to cstr, "ptr" to cstr) == 0:
+                key_emit = self.cstr_expr_to_string_key(key_emit)
+                key_type = coll_st
             let key_alloc as ptr[u8] = self.fresh_temp()
             append_cstr(ref (deref self).main_out, "  ")
             append_cstr(ref (deref self).main_out, key_alloc to cstr)
@@ -17095,6 +17123,71 @@ struct LLVMCodegen:
         append_i64(ref (deref self).main_out, slen)
         append_cstr(ref (deref self).main_out, ", 1\n")
         return w2
+
+    // Issue #4: convert an emitted cstr register (ptr) into the String
+    // struct storage form ({ptr, len, cap}) used by String-keyed dicts, so
+    // cstr key expressions hash/compare identically to String keys stored
+    // via the literal path. Before this, a cstr key fell into the
+    // hash_bytes branch and hashed the alloca SLOT (the 8-byte pointer plus
+    // adjacent stack garbage) as if it were the 24-byte String struct —
+    // the lookup silently never matched a String-keyed insert. len/cap come
+    // from strlen; the dict reads fields 0/1 for hashing and content
+    // comparison (cap = len marks a non-owning view).
+    public fn cstr_expr_to_string_key(
+        self as ptr[LLVMCodegen],
+        cstr_reg as ptr[u8],
+    ) as ptr[u8]:
+        let coll_st as String = if (deref self).target.pointer_size == 4 to usize: String
+            .make("{ ptr, i32, i32 }" to cstr) else: String
+            .make("{ ptr, i64, i64 }" to cstr)
+        let p_int_t as String = (deref self).target.llvm_ptr_int()
+        if not (deref self).cstr_key_decl_emitted:
+            let sl_decl as String = if (deref self).target.pointer_size == 4 to usize: String
+                .make("declare i32 @strlen(ptr)\n" to cstr) else: String
+                .make("declare i64 @strlen(ptr)\n" to cstr)
+            append_cstr(ref (deref self).type_out, sl_decl.data to cstr)
+            (deref self).cstr_key_decl_emitted = True
+        let sl as ptr[u8] = self.fresh_temp()
+        append_cstr(ref (deref self).main_out, "  ")
+        append_cstr(ref (deref self).main_out, sl to cstr)
+        append_cstr(ref (deref self).main_out, " = call ")
+        append_str(ref (deref self).main_out, p_int_t)
+        append_cstr(ref (deref self).main_out, " @strlen(ptr ")
+        append_cstr(ref (deref self).main_out, cstr_reg to cstr)
+        append_cstr(ref (deref self).main_out, ")\n")
+        let k1 as ptr[u8] = self.fresh_temp()
+        append_cstr(ref (deref self).main_out, "  ")
+        append_cstr(ref (deref self).main_out, k1 to cstr)
+        append_cstr(ref (deref self).main_out, " = insertvalue ")
+        append_str(ref (deref self).main_out, coll_st)
+        append_cstr(ref (deref self).main_out, " undef, ptr ")
+        append_cstr(ref (deref self).main_out, cstr_reg to cstr)
+        append_cstr(ref (deref self).main_out, ", 0\n")
+        let k2 as ptr[u8] = self.fresh_temp()
+        append_cstr(ref (deref self).main_out, "  ")
+        append_cstr(ref (deref self).main_out, k2 to cstr)
+        append_cstr(ref (deref self).main_out, " = insertvalue ")
+        append_str(ref (deref self).main_out, coll_st)
+        append_cstr(ref (deref self).main_out, " ")
+        append_cstr(ref (deref self).main_out, k1 to cstr)
+        append_cstr(ref (deref self).main_out, ", ")
+        append_str(ref (deref self).main_out, p_int_t)
+        append_cstr(ref (deref self).main_out, " ")
+        append_cstr(ref (deref self).main_out, sl to cstr)
+        append_cstr(ref (deref self).main_out, ", 1\n")
+        let k3 as ptr[u8] = self.fresh_temp()
+        append_cstr(ref (deref self).main_out, "  ")
+        append_cstr(ref (deref self).main_out, k3 to cstr)
+        append_cstr(ref (deref self).main_out, " = insertvalue ")
+        append_str(ref (deref self).main_out, coll_st)
+        append_cstr(ref (deref self).main_out, " ")
+        append_cstr(ref (deref self).main_out, k2 to cstr)
+        append_cstr(ref (deref self).main_out, ", ")
+        append_str(ref (deref self).main_out, p_int_t)
+        append_cstr(ref (deref self).main_out, " ")
+        append_cstr(ref (deref self).main_out, sl to cstr)
+        append_cstr(ref (deref self).main_out, ", 2\n")
+        return k3
     // Phase 5 slice 17: declared-key LLVM storage type for dict literals,
     // mirroring dict_key_size_from_name's name->size table plus the read
     // path's size->type fallback in emit_dict_index_slot. The write path
@@ -17312,6 +17405,11 @@ struct LLVMCodegen:
             if widened != idx_emit:
                 idx_emit = widened
                 idx_type = String.make("i64" to cstr)
+        // Issue #4: cstr key expression on a String-keyed dict — convert
+        // to the String struct storage form (see cstr_expr_to_string_key).
+        if (d_key_size == 24 to i64 or d_key_size == 12 to i64) and not is_str_idx_type and strcmp(idx_type.data to cstr, "ptr" to cstr) == 0:
+            idx_emit = self.cstr_expr_to_string_key(idx_emit)
+            idx_type = coll_st
         let key_alloc as ptr[u8] = self.fresh_temp()
         append_cstr(ref (deref self).main_out, "  ")
         append_cstr(ref (deref self).main_out, key_alloc to cstr)
