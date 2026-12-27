@@ -142,7 +142,11 @@ fn get_size(t as ptr[Type], target as Target) as usize:
     elif k == TypeKind.String:
         return target.pointer_size * 3 to usize
     elif k == TypeKind.Utf8Str or k == TypeKind.AsciiStr or k == TypeKind.WebStr or k == TypeKind.RangeStr:
-        return target.pointer_size * 2 to usize
+        // {ptr, len, cap} — same 3-field String struct storage as
+        // TypeKind.String (type_to_llvm, dict keys, and call-site
+        // coercion all treat these kinds as String structs; the old
+        // 2-field sizing desynced struct field layout from codegen).
+        return target.pointer_size * 3 to usize
     elif k == TypeKind.CStr or k == TypeKind.RawPointer:
         return target.pointer_size
     elif k == TypeKind.List or k == TypeKind.Dict:

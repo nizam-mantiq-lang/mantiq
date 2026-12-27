@@ -906,7 +906,15 @@ fn type_to_llvm(t as ptr[Type]) as String:
         return String.make("double" to cstr)
     if k == TypeKind.F128:
         return String.make("fp128" to cstr)
-    if k == TypeKind.String or k == TypeKind.Dict or k == TypeKind.QReg:
+    // The `str` alias (Utf8Str) and friends share the String struct
+    // storage {ptr, len, cap} everywhere else (dict keys, call-site
+    // coercion, member .data/.len access). Without them here,
+    // type_to_llvm fell through to the i64 default: `let s as str =
+    // "abc"` alloca'd an i64 slot and stored a cstr ptr into it
+    // (invalid IR). layout.get_size keeps the same 3-field sizing.
+    // NOTE: single-line condition — the indent parser does not accept
+    // continuation lines in `if` conditions.
+    if k == TypeKind.String or k == TypeKind.Dict or k == TypeKind.QReg or k == TypeKind.Utf8Str or k == TypeKind.AsciiStr or k == TypeKind.WebStr or k == TypeKind.RangeStr:
         extern fn nizam_get_target_ptr_size() as i32
         if nizam_get_target_ptr_size() == 4 to i32:
             return String.make("{ ptr, i32, i32 }" to cstr)
@@ -4262,10 +4270,12 @@ struct LLVMCodegen:
         if (s_sp to ptr[u8]) != (None to ptr[u8]):
             raw_len = (deref s_sp).len to i64
             let s_data as ptr[u8] = (deref s_sp).data
-            if (s_data to ptr[u8]) != (None to ptr[u8]) and raw_len >= 2 to i64 and (deref s_data) == 34 to u8:
+            // Strip a matching leading quote of EITHER style (str_val is the
+            // raw source slice) so the clone length matches the quote-free
+            // rodata constant; the old logic special-cased only the 3-char
+            // 'x', so 'abc'/'Musa' cloned with quotes and a wrong length.
+            if (s_data to ptr[u8]) != (None to ptr[u8]) and raw_len >= 2 to i64 and ((deref s_data) == 34 to u8 or (deref s_data) == 39 to u8):
                 raw_len = raw_len - 2 to i64
-            elif (s_data to ptr[u8]) != (None to ptr[u8]) and raw_len == 3 to i64 and (deref s_data) == 39 to u8:
-                raw_len = 1 to i64
         var data_reg as ptr[u8] = val_reg
         if raw_len > 0 to i64:
             let nb_reg as ptr[u8] = self.fresh_temp()
@@ -5189,10 +5199,13 @@ struct LLVMCodegen:
                 if (str_ptr to ptr[u8]) != (None to ptr[u8]):
                     raw_len = (deref str_ptr).len to i64
                     let s_data as ptr[u8] = (deref str_ptr).data
-                    if (s_data to ptr[u8]) != (None to ptr[u8]) and raw_len >= 2 to i64 and (deref s_data) == 34 to u8:
+                    // Strip a matching leading quote of EITHER style (str_val
+                    // is the raw source slice) so the clone length matches
+                    // the quote-free rodata constant; the old logic
+                    // special-cased only the 3-char 'x', so 'abc'/'Musa'
+                    // cloned with quotes and a wrong length.
+                    if (s_data to ptr[u8]) != (None to ptr[u8]) and raw_len >= 2 to i64 and ((deref s_data) == 34 to u8 or (deref s_data) == 39 to u8):
                         raw_len = raw_len - 2 to i64
-                    elif (s_data to ptr[u8]) != (None to ptr[u8]) and raw_len == 3 to i64 and (deref s_data) == 39 to u8:
-                        raw_len = 1 to i64
                 // String locals receive drop glue: materialize an owned copy
                 // of the literal bytes (a rodata pointer would be freed by
                 // __nizam_drop_String and abort). Empty literals get a NULL
@@ -5592,7 +5605,12 @@ struct LLVMCodegen:
             let str_ptr as ptr[String] = node_str_val_ptr(node)
             var str_data as ptr[u8] = (deref str_ptr).data
             var str_len as i64 = (deref str_ptr).len to i64
-            if (deref str_data) == 39 to u8 and str_len == 3:
+            // Single-quoted literals strip their quotes at ANY length, not
+            // just the 3-char 'x' case — otherwise 'abc' keeps quotes in
+            // the rodata constant while "abc" does not, and every
+            // length/offset computation downstream (VarDecl owned copies,
+            // clone sizes) desyncs.
+            if (deref str_data) == 39 to u8 and str_len >= 2:
                 str_data = (str_data to usize + 1 to usize) to ptr[u8]
                 str_len = str_len - 2
             if (deref str_data) == 34 to u8 and str_len >= 2:
@@ -6882,10 +6900,13 @@ struct LLVMCodegen:
                 if (str_ptr to ptr[u8]) != (None to ptr[u8]):
                     raw_len = (deref str_ptr).len to i64
                     let s_data as ptr[u8] = (deref str_ptr).data
-                    if (s_data to ptr[u8]) != (None to ptr[u8]) and raw_len >= 2 to i64 and (deref s_data) == 34 to u8:
+                    // Strip a matching leading quote of EITHER style (str_val
+                    // is the raw source slice) so the clone length matches
+                    // the quote-free rodata constant; the old logic
+                    // special-cased only the 3-char 'x', so 'abc'/'Musa'
+                    // cloned with quotes and a wrong length.
+                    if (s_data to ptr[u8]) != (None to ptr[u8]) and raw_len >= 2 to i64 and ((deref s_data) == 34 to u8 or (deref s_data) == 39 to u8):
                         raw_len = raw_len - 2 to i64
-                    elif (s_data to ptr[u8]) != (None to ptr[u8]) and raw_len == 3 to i64 and (deref s_data) == 39 to u8:
-                        raw_len = 1 to i64
                 let ins0 as ptr[u8] = self.fresh_temp()
                 append_cstr(ref (deref self).main_out, "  ")
                 append_cstr(ref (deref self).main_out, ins0 to cstr)
@@ -15325,10 +15346,16 @@ struct LLVMCodegen:
         if (str_ptr to ptr[u8]) != (None to ptr[u8]):
             raw_len = (deref str_ptr).len to i64
             let s_data as ptr[u8] = (deref str_ptr).data
-            if (s_data to ptr[u8]) != (None to ptr[u8]) and raw_len >= 2 to i64 and (deref s_data) == 34 to u8:
-                raw_len = raw_len - 2 to i64
-            elif (s_data to ptr[u8]) != (None to ptr[u8]) and raw_len == 3 to i64 and (deref s_data) == 39 to u8:
-                raw_len = 1 to i64
+            if (s_data to ptr[u8]) != (None to ptr[u8]):
+                // str_val is the RAW source slice (lower_string keeps the
+                // quotes) — strip a matching leading quote of EITHER style.
+                // The old logic stripped double quotes and special-cased
+                // only the 3-char 'x', so multi-char single-quoted literals
+                // ('abc', 'Musa') cloned WITH quotes and reported the wrong
+                // length.
+                let s_first_c as u8 = deref s_data
+                if raw_len >= 2 to i64 and (s_first_c == 34 to u8 or s_first_c == 39 to u8):
+                    raw_len = raw_len - 2 to i64
         var data_reg as ptr[u8] = val_reg
         if raw_len > 0 to i64:
             let nb_reg as ptr[u8] = self.fresh_temp()

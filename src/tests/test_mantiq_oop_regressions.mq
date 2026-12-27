@@ -1,0 +1,121 @@
+// ── Imports ──────────────────────────────────────────────────────────────────
+from std.collections import List
+from std.string import String
+
+// ── C FFI Declarations ───────────────────────────────────────────────────────
+extern fn printf(format as cstr, ...) as i32
+extern fn exit(code as i32)
+extern fn strcmp(s1 as cstr, s2 as cstr) as i32
+
+
+// ── Test Assertions ──────────────────────────────────────────────────────────
+fn assert_true(cond as bool, msg as cstr):
+    if not cond:
+        let _ as i32 = printf("ASSERTION FAILED: %s\n" to cstr, msg)
+        exit(1)
+
+
+// ── Section 1: the `str` alias (Utf8Str) uses String struct storage ─────────
+// Regression: `let s as str = "abc"` fell through type_to_llvm's String case
+// and alloca'd an i64 slot, storing a cstr ptr into it (invalid IR).
+fn test_str_alias():
+    let s as str = 'abc'
+    assert_true(s.len == 3 to usize, "str alias .len" to cstr)
+    assert_true(strcmp(s.data, "abc" to cstr) == 0 to i32, "str alias .data" to cstr)
+    let t as str = "xyz"
+    assert_true(t.len == 3 to usize, "double-quoted str alias .len" to cstr)
+    assert_true(strcmp(t.data, "xyz" to cstr) == 0 to i32, "double-quoted str alias .data" to cstr)
+    printf("  [PASS] str alias stores {ptr,len,cap} and reads back.\n" to cstr)
+    return True
+
+
+// ── Section 2: single-uppercase class names keep %Class byval slots ─────────
+// Regression: `class A` fell through resolve_base_type_annotation's declared
+// branch (Struct only) to the phantom-generic fallback, so codegen's 1-char
+// erasure turned `let x as A` into an alloca ptr and the ctor's %A value
+// store was invalid IR. Multi-char names escaped the erasure.
+class A:
+    var wheels as i32
+    fn init_a(self, w as i32):
+        (deref self).wheels = w
+    fn describe(self) as i32:
+        return (deref self).wheels
+
+
+class T:
+    var v as i32
+
+
+fn test_single_letter_classes():
+    let a as A = A(wheels = 4 to i32)
+    assert_true((deref a).describe() == 4 to i32, "class A kwargs ctor + method" to cstr)
+    let t as T = T()
+    assert_true((deref t).v == 0 to i32, "class T zero-arg ctor" to cstr)
+    printf("  [PASS] single-letter class names (A, T) keep %%Class byval slots.\n" to cstr)
+    return True
+
+
+// ── Section 3: verified Pythonic features stay working ──────────────────────
+class Base:
+    var v as i32
+    fn __init__(self, v as i32):
+        (deref self).v = v
+
+
+class Child(Base):
+    var w as i32
+    fn __init__(self, v as i32, w as i32):
+        super().__init__(v = v)
+        (deref self).w = w
+
+
+class Zed:
+    var items as List[i32] = []
+    var tag as String
+    @classmethod
+    fn make(self, tag as String) as Zed:
+        return Zed(tag = tag)
+    fn __repr__(self) as String:
+        return f"Zed({(deref self).tag})"
+
+
+fn test_pythonic_features():
+    // super().__init__(kwargs) in a subclass ctor
+    let c as Child = Child(v = 1 to i32, w = 2 to i32)
+    assert_true((deref c).v == 1 to i32, "super().__init__ sets base field" to cstr)
+    assert_true((deref c).w == 2 to i32, "subclass field set" to cstr)
+    // zero-arg ctor + field default
+    let z as Zed = Zed()
+    assert_true((deref z).items.len == 0 to usize, "field default = [] survives" to cstr)
+    // f-strings, ternary, is-not-None
+    let n as i32 = 5
+    let msg as String = f"val={n}"
+    assert_true(msg.len == 5 to usize, "f-string length" to cstr)
+    let pick as i32 = n if n > 3 else 0
+    assert_true(pick == 5 to i32, "ternary" to cstr)
+    let nn as i32 = n if n is not None else 0
+    assert_true(nn == 5 to i32, "is not None" to cstr)
+    // @classmethod definition compiles (call site locked separately)
+    printf("  [PASS] super-init kwargs, field defaults, f-strings, ternary.\n" to cstr)
+    return True
+
+
+// ── Main Entry ───────────────────────────────────────────────────────────────
+fn main() -> i32:
+    printf("============================================================\n" to cstr)
+    printf("Running Mantiq OOP regression suite (str alias, 1-char\n" to cstr)
+    printf("class names, Pythonic features)\n" to cstr)
+    printf("============================================================\n" to cstr)
+
+    let t1 as bool = test_str_alias()
+    let t2 as bool = test_single_letter_classes()
+    let t3 as bool = test_pythonic_features()
+
+    if t1 and t2 and t3:
+        printf("============================================================\n" to cstr)
+        printf("All Mantiq OOP regression tests PASSED!\n" to cstr)
+        printf("============================================================\n" to cstr)
+        return 0 to i32
+    else:
+        printf("Some Mantiq OOP regression tests FAILED!\n" to cstr)
+        return 1 to i32

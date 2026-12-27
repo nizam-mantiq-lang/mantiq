@@ -885,13 +885,19 @@ struct TypeChecker:
                                 let res_t as ptr[Type] = self.resolve_type_annotation(ta_ptr)
                                 (deref sym).resolved_type = res_t
                                 return res_t
-            elif (deref sym).kind == SymbolKind.Struct:
+            elif (deref sym).kind == SymbolKind.Struct or (deref sym).kind == SymbolKind.Class:
                 // Phase 5 slice 21: mark RESOLVED declared structs — the
                 // codegen 1-char erasure (unresolved generic T -> ptr) must
                 // not eat real 1-char-named structs (`struct S`), which
                 // made `var d as S = S(v = 3)` store a %S value into a ptr
                 // slot (invalid IR). Phantom generic params (the fallback
                 // below) stay unmarked.
+                //
+                // Classes take the same branch: a 1-char-named `class A`
+                // fell through to the phantom fallback, got erased to ptr,
+                // and `let x as A = A(...)` stored a %A value into a ptr
+                // slot (invalid IR). Multi-char class names escaped the
+                // erasure, which is why only A/B/T/K/V-style names broke.
                 let st21 as ptr[Type] = make_struct_type(String.make(name))
                 (deref st21).is_declared = True
                 return st21
