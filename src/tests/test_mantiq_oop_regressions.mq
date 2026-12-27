@@ -269,6 +269,40 @@ fn test_cls_member_diagnostic():
     return True
 
 
+// ── Section 9: ctors auto-invoke __init__ (issue #15) ───────────────────────
+// Runtime: the ctor calls the class __init__ (exact-arity match), the
+// super().__init__(kwargs) chain runs, and zero-arg ctors invoke
+// self-only __init__. Before the fix __init__ bodies were dead code.
+class InitBase:
+    var v as i32
+    fn __init__(self, v as i32):
+        (deref self).v = v + 100
+
+
+class InitChild(InitBase):
+    var w as i32
+    fn __init__(self, v as i32, w as i32):
+        super().__init__(v = v)
+        (deref self).w = w
+
+
+class ZeroInit:
+    var name as str
+    fn __init__(self):
+        (deref self).name = 'zed'
+
+
+fn test_ctor_calls_init():
+    printf("[TEST] Testing ctor __init__ auto-invocation...\n" to cstr)
+    let c as InitChild = InitChild(v = 1 to i32, w = 2 to i32)
+    assert_true((deref c).v == 101 to i32, "super().__init__ chain ran (v+100)" to cstr)
+    assert_true((deref c).w == 2 to i32, "subclass field set" to cstr)
+    let z as ZeroInit = ZeroInit()
+    assert_true(strcmp((deref z).name.data, "zed" to cstr) == 0 to i32, "zero-arg ctor ran __init__" to cstr)
+    printf("  [PASS] ctor auto-invokes __init__ incl. super chain.\n" to cstr)
+    return True
+
+
 // ── Main Entry ───────────────────────────────────────────────────────────────
 fn main() -> i32:
     printf("============================================================\n" to cstr)
@@ -284,8 +318,9 @@ fn main() -> i32:
     let t6 as bool = test_collections_import_diagnostic()
     let t7 as bool = test_deref_value_collection_receiver()
     let t8 as bool = test_cls_member_diagnostic()
+    let t9 as bool = test_ctor_calls_init()
 
-    if t1 and t2 and t3 and t4 and t5 and t6 and t7 and t8:
+    if t1 and t2 and t3 and t4 and t5 and t6 and t7 and t8 and t9:
         printf("============================================================\n" to cstr)
         printf("All Mantiq OOP regression tests PASSED!\n" to cstr)
         printf("============================================================\n" to cstr)

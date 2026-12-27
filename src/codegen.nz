@@ -1390,6 +1390,10 @@ struct LLVMCodegen:
     // path must call it — returning bare zeroinitializer leaves managed
     // fields (Dict/List handles) null, segfaulting on first use.
     public var zero_arg_inits as Dict[String, bool]
+    // Issue #15: mangled `C___init__` -> LLVM types of its params (excluding
+    // self). Registered at decl emission for structs AND classes; the ctor
+    // path calls __init__ when the ctor supplies exactly one arg per param.
+    public var init_param_types as Dict[String, List[String]]
     public var current_return_type as String
     public var current_struct_name as String
     public var struct_sizes as Dict[String, i64]
@@ -1451,6 +1455,7 @@ struct LLVMCodegen:
         (deref self).defined_functions = Dict[String, bool]()
         (deref self).program_functions = Dict[String, bool]()
         (deref self).zero_arg_inits = Dict[String, bool]()
+        (deref self).init_param_types = Dict[String, List[String]]()
         (deref self).current_return_type = String.make("void" to cstr)
         (deref self).current_struct_name = String.make("" to cstr)
         (deref self).struct_sizes = Dict[String, i64]()
@@ -3402,6 +3407,7 @@ struct LLVMCodegen:
             (deref self).external_decls = Dict[String, bool]()
             (deref self).defined_types = Dict[String, bool]()
             (deref self).cstr_key_decl_emitted = False
+            (deref self).init_param_types = Dict[String, List[String]]()
             // per-unit output buffers: the previous unit's IR must not
             // leak into this unit (duplicate type/fn definitions)
             (deref self).main_out = StringBuilder.make()
@@ -3870,8 +3876,20 @@ struct LLVMCodegen:
                             append_cstr(ref m_mangled, "_" to cstr)
                             append_str(ref m_mangled, m_nm)
                             set_dict_bool(ref (deref self).program_functions, m_mangled.to_string(), True)
-                            if strcmp(m_nm.data to cstr, "__init__" to cstr) == 0 and (node_params(s_d)).length() == 1 to i64:
-                                set_dict_bool(ref (deref self).zero_arg_inits, m_mangled.to_string(), True)
+                            if strcmp(m_nm.data to cstr, "__init__" to cstr) == 0:
+                                if (node_params(s_d)).length() == 1 to i64:
+                                    set_dict_bool(ref (deref self).zero_arg_inits, m_mangled.to_string(), True)
+                                // Issue #15: register __init__ param types so
+                                // ctor calls can invoke it (Python semantics).
+                                let ip_list as List[String] = List[String]()
+                                let ip_all as List[ptr[Node]] = node_params(s_d)
+                                var ip_i as i64 = 1 to i64
+                                while ip_i < ip_all.length():
+                                    let ip_n as ptr[Node] = ip_all[ip_i]
+                                    let ip_t as String = self.llvm_type(node_inferred_type(ip_n))
+                                    ip_list.append(ip_t)
+                                    ip_i = ip_i + 1 to i64
+                                (deref self).init_param_types[m_mangled.to_string()] = ip_list
                         s_i = s_i + 1 to i64
             elif dk == NodeType.ClassDecl:
                 let cn as String = node_name(decl)
@@ -3902,6 +3920,21 @@ struct LLVMCodegen:
                             append_cstr(ref m_mangled, "_" to cstr)
                             append_str(ref m_mangled, m_nm)
                             set_dict_bool(ref (deref self).program_functions, m_mangled.to_string(), True)
+                            // Issue #15: classes never registered __init__
+                            // (structs-only zero_arg_inits) — so ctors never
+                            // called it. Mirror the struct registration.
+                            if strcmp(m_nm.data to cstr, "__init__" to cstr) == 0:
+                                if node_params(c_d).length() == 1 to i64:
+                                    set_dict_bool(ref (deref self).zero_arg_inits, m_mangled.to_string(), True)
+                                let ip_list as List[String] = List[String]()
+                                let ip_all as List[ptr[Node]] = node_params(c_d)
+                                var ip_i as i64 = 1 to i64
+                                while ip_i < ip_all.length():
+                                    let ip_n as ptr[Node] = ip_all[ip_i]
+                                    let ip_t as String = self.llvm_type(node_inferred_type(ip_n))
+                                    ip_list.append(ip_t)
+                                    ip_i = ip_i + 1 to i64
+                                (deref self).init_param_types[m_mangled.to_string()] = ip_list
                         c_i = c_i + 1 to i64
             elif dk == NodeType.VarDecl:
                 let v_name as String = node_name(decl)
@@ -8858,6 +8891,12 @@ struct LLVMCodegen:
                             append_str(ref (deref self).main_out, c_name)
                             append_cstr(ref (deref self).main_out, ", 0\n")
                             cur_v = vt_reg
+                        // Issue #15: collect each ctor arg's emitted register
+                        // + LLVM type so a parameterized __init__ can be
+                        // invoked with them after field init (exact-arity
+                        // match only — see the call block below).
+                        let ctor_regs as List[ptr[u8]] = List[ptr[u8]]()
+                        let ctor_lls as List[String] = List[String]()
                         var f_idx as i64 = 0 to i64
                         while f_idx < args.length():
                             let fa as ptr[Node] = get_node_decl(ref args, f_idx)
@@ -8963,6 +9002,8 @@ struct LLVMCodegen:
                                     if fw_c > 0 to i32:
                                         fa_out_v = cast_field_value(self, fa_v, fa_ll_str, ft_val)
                                         fa_out_t = ft_val
+                            ctor_regs.append(fa_v)
+                            ctor_lls.append(fa_ll_str)
                             let iv as ptr[u8] = self.fresh_temp()
                             append_cstr(ref (deref self).main_out, "  ")
                             append_cstr(ref (deref self).main_out, iv to cstr)
@@ -9039,6 +9080,104 @@ struct LLVMCodegen:
                                 append_cstr(ref (deref self).main_out, "\n")
                                 cur_v = c_ld
                             zi_key.deinit()
+                        // Issue #15: a parameterized __init__ must run at
+                        // construction (Python semantics). When the ctor
+                        // supplies EXACTLY one arg per __init__ param, call
+                        // it with the instance slot after field init and
+                        // reload the mutated struct. Partial-arity ctors
+                        // skip the call (no default-arg machinery yet).
+                        if args.length() > 0 to i64:
+                            let bi_sb as StringBuilder = StringBuilder.make()
+                            append_str(ref bi_sb, c_name)
+                            append_cstr(ref bi_sb, "___init__" to cstr)
+                            let bi_key as String = bi_sb.to_string()
+                            bi_sb.deinit()
+                            if (deref self).init_param_types.has(bi_key):
+                                let bi_params as List[String] = (deref self).init_param_types[bi_key]
+                                var bi_ok as bool = bi_params.length() == args.length()
+                                var bi_i as i64 = 0 to i64
+                                while bi_ok and bi_i < bi_params.length():
+                                    if ctor_lls[bi_i].len == 0 to usize:
+                                        bi_ok = False
+                                    bi_i = bi_i + 1 to i64
+                                if bi_ok:
+                                    let bi_st as String = self.llvm_type(node_inferred_type(node))
+                                    if bi_st.len == 0 to usize or strcmp(bi_st.data to cstr, "void" to cstr) == 0:
+                                        let bi_sb2 as StringBuilder = StringBuilder.make()
+                                        append_cstr(ref bi_sb2, "%" to cstr)
+                                        append_str(ref bi_sb2, c_name)
+                                        bi_st = bi_sb2.to_string()
+                                        bi_sb2.deinit()
+                                    let bi_alloc as ptr[u8] = self.fresh_temp()
+                                    append_cstr(ref (deref self).main_out, "  ")
+                                    append_cstr(ref (deref self).main_out, bi_alloc to cstr)
+                                    append_cstr(ref (deref self).main_out, " = alloca ")
+                                    append_str(ref (deref self).main_out, bi_st)
+                                    append_cstr(ref (deref self).main_out, "\n  store ")
+                                    append_str(ref (deref self).main_out, bi_st)
+                                    append_cstr(ref (deref self).main_out, " ")
+                                    append_cstr(ref (deref self).main_out, cur_v to cstr)
+                                    append_cstr(ref (deref self).main_out, ", ptr ")
+                                    append_cstr(ref (deref self).main_out, bi_alloc to cstr)
+                                    // Prepare args BEFORE the call line: scalars
+                                    // may need casts, and byval aggregate params
+                                    // need spill allocas emitted as instructions
+                                    // ahead of the call (same conversion the
+                                    // member-call path does via arg_buf). The
+                                    // fn_sig convention records LOGICAL param
+                                    // types while the define ptr-ifies
+                                    // aggregates — match that ABI here.
+                                    append_cstr(ref (deref self).main_out, "\n")
+                                    let bi_types as List[String] = List[String]()
+                                    let bi_vals as List[ptr[u8]] = List[ptr[u8]]()
+                                    var bi_i as i64 = 0 to i64
+                                    while bi_i < bi_params.length():
+                                        let bi_pt as String = bi_params[bi_i]
+                                        let bi_ll as String = ctor_lls[bi_i]
+                                        var bi_val as ptr[u8] = ctor_regs[bi_i]
+                                        if bi_ll.len > 0 to usize and strcmp(bi_pt.data to cstr, bi_ll.data to cstr) != 0:
+                                            bi_val = cast_field_value(self, bi_val, bi_ll, bi_pt)
+                                        if is_struct_byval(bi_pt):
+                                            let bi_spill as ptr[u8] = self.fresh_temp()
+                                            append_cstr(ref (deref self).main_out, "  ")
+                                            append_cstr(ref (deref self).main_out, bi_spill to cstr)
+                                            append_cstr(ref (deref self).main_out, " = alloca ")
+                                            append_str(ref (deref self).main_out, bi_pt)
+                                            append_cstr(ref (deref self).main_out, "\n  store ")
+                                            append_str(ref (deref self).main_out, bi_pt)
+                                            append_cstr(ref (deref self).main_out, " ")
+                                            append_cstr(ref (deref self).main_out, bi_val to cstr)
+                                            append_cstr(ref (deref self).main_out, ", ptr ")
+                                            append_cstr(ref (deref self).main_out, bi_spill to cstr)
+                                            append_cstr(ref (deref self).main_out, "\n")
+                                            bi_types.append(String.make("ptr" to cstr))
+                                            bi_vals.append(bi_spill)
+                                        else:
+                                            bi_types.append(bi_pt)
+                                            bi_vals.append(bi_val)
+                                        bi_i = bi_i + 1 to i64
+                                    append_cstr(ref (deref self).main_out, "  call void @")
+                                    append_str(ref (deref self).main_out, bi_key)
+                                    append_cstr(ref (deref self).main_out, "(ptr ")
+                                    append_cstr(ref (deref self).main_out, bi_alloc to cstr)
+                                    var bi_j as i64 = 0 to i64
+                                    while bi_j < bi_types.length():
+                                        append_cstr(ref (deref self).main_out, ", ")
+                                        append_str(ref (deref self).main_out, bi_types[bi_j])
+                                        append_cstr(ref (deref self).main_out, " ")
+                                        append_cstr(ref (deref self).main_out, bi_vals[bi_j] to cstr)
+                                        bi_j = bi_j + 1 to i64
+                                    append_cstr(ref (deref self).main_out, ")\n")
+                                    let bi_ld as ptr[u8] = self.fresh_temp()
+                                    append_cstr(ref (deref self).main_out, "  ")
+                                    append_cstr(ref (deref self).main_out, bi_ld to cstr)
+                                    append_cstr(ref (deref self).main_out, " = load ")
+                                    append_str(ref (deref self).main_out, bi_st)
+                                    append_cstr(ref (deref self).main_out, ", ptr ")
+                                    append_cstr(ref (deref self).main_out, bi_alloc to cstr)
+                                    append_cstr(ref (deref self).main_out, "\n")
+                                    cur_v = bi_ld
+                            bi_key.deinit()
                         return cur_v
         let arg_buf as StringBuilder = StringBuilder.make()
         var is_struct_static as bool = False
