@@ -37,10 +37,14 @@ jobs:
           # src/version.nz is the single version constant (main.nz prints
           # it). Release builds carry the tag version; dev builds keep
           # the committed constant. Same for the nfpm package version
-          # (deb/rpm/arch names embed it).
+          # (deb/rpm/arch names embed it) and std/VERSION (issue #1: the
+          # compiler's version-gated stdlib fallback compares it against
+          # NIZAM_VERSION to avoid stale user-local stds shadowing the
+          # packaged one).
           sed -i "s/^public let NIZAM_VERSION as String = \".*\"/public let NIZAM_VERSION as String = \"${VER}\"/" mantiq/src/version.nz
           sed -i "s/^version: \".*\"/version: \"${VER}\"/" mantiq/packaging/nfpm.yaml
-          grep NIZAM_VERSION mantiq/src/version.nz && grep "^version:" mantiq/packaging/nfpm.yaml
+          printf '%s\n' "${VER}" > mantiq/std/VERSION
+          grep NIZAM_VERSION mantiq/src/version.nz && grep "^version:" mantiq/packaging/nfpm.yaml && cat mantiq/std/VERSION
 
       - name: Install patchelf
         run: |

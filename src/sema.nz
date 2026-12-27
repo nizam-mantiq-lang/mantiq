@@ -4,6 +4,7 @@ from std.collections import Dict
 from std.option import Empty, Option
 from std.string import String, StringBuilder
 
+from version import NIZAM_VERSION
 from error import Diagnostic, DiagnosticEngine, Severity
 from lower import Lowerer, TypeAnnotListWrapper, make_lowerer_from_cstr, make_lowerer_mantiq_from_cstr
 from symbols import FunDeclData, IdentifierData, ImportKind, LanguageMode, Node, NodeType, Scope, Span, Symbol, SymbolKind, TypeAnnotation, VarDeclData, make_node, add_captured_var, node_access_modifier, node_alias, node_auto_drops, node_body, node_captured_vars, node_cond, node_declarations, node_declarations_ptr, node_else_branch, node_file_path, node_import_kind, node_imported_symbols, node_inferred_type, node_is_async, node_is_extern, node_is_gil_independent, node_is_mut, node_is_nogil, node_is_python_extern, node_is_variadic, node_kind, node_left, node_name, node_op, node_params, node_params_ptr, node_python_module, node_return_names, node_return_type_annot, node_right, node_span, node_str_val, node_target, node_then_branch, node_type_annots, node_val, set_node_auto_drops, set_node_body, set_node_declarations, set_node_inferred_type, set_node_is_gil_independent, set_node_is_nogil, set_node_left, set_node_module_name, set_node_name
@@ -858,6 +859,61 @@ extern fn strstr(haystack as cstr, needle as cstr) as cstr
 extern fn printf(format as cstr, ...) as i32
 extern fn strdup(s as cstr) as cstr
 
+// Issue #1: stdlib fallback probe for one candidate lib-dir root.
+// gate=True: the root must carry a std/VERSION matching the compiler's
+// NIZAM_VERSION — roots without a marker (stale user-local installs,
+// pre-versioning trees) or with a mismatched one are skipped so a
+// matching packaged stdlib wins. gate=False: legacy behavior, any root
+// with the module file counts. Returns the resolved module path (empty
+// String when unusable).
+fn std_fallback_probe(root as cstr, mod_rel as cstr, gate as bool) as String:
+    if root == None to cstr:
+        return String.make("" to cstr)
+    if gate:
+        let vsb as StringBuilder = StringBuilder.make()
+        vsb.append(root)
+        vsb.append("/std/VERSION" to cstr)
+        let vpath as String = vsb.to_string()
+        let vcontent as String = read_file_to_str(vpath.data to cstr)
+        vpath.deinit()
+        if vcontent.len == 0 to usize:
+            // no marker in the gated pass — skip this root
+            return String.make("" to cstr)
+        // trim trailing newlines/whitespace
+        var vlen as usize = vcontent.len
+        while vlen > 0 to usize:
+            let lc as u8 = vcontent.data[vlen - 1 to usize]
+            if lc == 10 to u8 or lc == 13 to u8 or lc == 32 to u8 or lc == 9 to u8:
+                vlen = vlen - 1 to usize
+            else:
+                break
+        // NOTE: bind the imported global's fields to locals BEFORE any
+        // variable indexing — direct NIZAM_VERSION.data[i] miscompiles
+        // (the post-GEP load comes out as `load ptr` instead of the
+        // element type; see the tracked issue).
+        let nv_data as ptr[u8] = NIZAM_VERSION.data
+        let nv_len as usize = NIZAM_VERSION.len
+        var same as bool = vlen == nv_len
+        if same:
+            var vi as usize = 0 to usize
+            while vi < nv_len:
+                if vcontent.data[vi] != nv_data[vi]:
+                    same = False
+                vi = vi + 1 to usize
+        if not same:
+            return String.make("" to cstr)
+    let fsb as StringBuilder = StringBuilder.make()
+    fsb.append(root)
+    fsb.append("/" to cstr)
+    fsb.append(mod_rel)
+    fsb.append(".nz" to cstr)
+    let fpath as String = fsb.to_string()
+    let f_content as String = read_file_to_str(fpath.data to cstr)
+    if f_content.len > 0 to usize:
+        return fpath
+    fpath.deinit()
+    return String.make("" to cstr)
+
 
 // ── GIL Safety Helper Functions ──────────────────────────────────────────────
 fn scan_node_for_gil(
@@ -1607,31 +1663,59 @@ struct Sema:
         // Distribution fallback: probe the INSTALLED stdlib when no
         // project-local std/ exists. Distro packages install std/ under
         // the lib dir (e.g. /usr/lib/mantiq/std), which no walk-up
-        // from a user's project can reach. Root probe order:
-        // NIZAM_STD_PATH env (explicit override), then
-        // compiler_lib_dir(). path_buf already carries the "std/…"
-        // prefix (target "std.string" → "std/string"), so the root is
-        // the LIB DIR itself, not a std/ subdir. Project-local std/
-        // always wins because the probes and walk-up above run first.
+        // from a user's project can reach. path_buf already carries the
+        // "std/…" prefix (target "std.string" → "std/string"), so the
+        // root is the LIB DIR itself, not a std/ subdir. Project-local
+        // std/ always wins because the probes and walk-up above run first.
+        //
+        // Issue #1: candidate roots are tried in priority order in two
+        // passes. Pass 1 is gated on std/VERSION matching the compiler's
+        // NIZAM_VERSION, so a stale user-local install (no marker, or a
+        // mismatched one) cannot shadow a matching packaged stdlib.
+        // Pass 2 reproduces the legacy behavior for dev checkouts and
+        // single-root installs.
         if content.len == 0 to usize:
             extern fn getenv(name as cstr) as cstr
             extern fn compiler_lib_dir() as cstr
-            var std_root as cstr = getenv("NIZAM_STD_PATH" to cstr)
-            if std_root == None to cstr:
-                std_root = compiler_lib_dir()
-            if std_root != None to cstr:
-                let fsb as StringBuilder = StringBuilder.make()
-                fsb.append(std_root)
-                fsb.append("/" to cstr)
-                fsb.append(path_buf to cstr)
-                fsb.append(".nz" to cstr)
-                let fpath as String = fsb.to_string()
-                let f_content as String = read_file_to_str(fpath.data to cstr)
-                if f_content.len > 0 to usize:
-                    content = f_content
-                    resolved_path = fpath
+            let roots as List[String] = List[String]()
+            let env_root as cstr = getenv("NIZAM_STD_PATH" to cstr)
+            if env_root != None to cstr:
+                roots.append(String.make(env_root))
+            let cl_dir as cstr = compiler_lib_dir()
+            if cl_dir != None to cstr:
+                roots.append(String.make(cl_dir))
+            let home_root as cstr = getenv("HOME" to cstr)
+            if home_root != None to cstr:
+                let hsb as StringBuilder = StringBuilder.make()
+                hsb.append(home_root)
+                hsb.append("/.local/lib/mantiq" to cstr)
+                roots.append(hsb.to_string())
+            roots.append(String.make("/usr/local/lib/mantiq"))
+            roots.append(String.make("/usr/lib/mantiq"))
+            // Pass 1: version-gated roots only.
+            var found_root as bool = False
+            var ri as i64 = 0 to i64
+            while ri < roots.length() and not found_root:
+                let p as String = std_fallback_probe(roots[ri].data to cstr, path_buf, True)
+                if p.len > 0 to usize:
+                    content = read_file_to_str(p.data to cstr)
+                    resolved_path = p
+                    found_root = True
                 else:
-                    fpath.deinit()
+                    p.deinit()
+                ri = ri + 1 to i64
+            // Pass 2: legacy behavior (ignore the VERSION gate).
+            ri = 0 to i64
+            found_root = False
+            while ri < roots.length() and not found_root:
+                let p as String = std_fallback_probe(roots[ri].data to cstr, path_buf, False)
+                if p.len > 0 to usize:
+                    content = read_file_to_str(p.data to cstr)
+                    resolved_path = p
+                    found_root = True
+                else:
+                    p.deinit()
+                ri = ri + 1 to i64
 
         extern fn free(p as ptr)
         free(path_buf to ptr)
