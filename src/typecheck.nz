@@ -983,6 +983,23 @@ struct TypeChecker:
             return 1
         return 0
 
+    // Issue #8: Dict/Set runtime functions (__mantiq_dict_create etc.) are
+    // implemented in std/collections.nz. A dict literal or Dict/Set ctor
+    // without the import compiles to IR that references them but fails at
+    // LINK with "undefined symbol" — confusing. Diagnose with the import
+    // guidance (String-methods precedent). Returns 1 when reported.
+    public fn check_collections_import(self as ptr[TypeChecker], node as ptr[Node], what as cstr) as i32:
+        let sc8 as String = String.make("std.collections" to cstr)
+        if (deref (deref self).sema).loaded_modules.has(sc8):
+            return 0
+        let ub8 as StringBuilder = StringBuilder.make()
+        ub8.append(what)
+        ub8.append(" requires the std.collections runtime — add `from std.collections import Dict` (or `import std.collections`) at the top of the file" to cstr)
+        let d8 as ptr[Diagnostic] = (deref (deref self).sema).report_error_node("E0315" to cstr, ub8.to_string(), node)
+        if d8 != None to ptr[Diagnostic]:
+            d8.set_explanation(String.make("Dict/Set runtime functions are implemented in std/collections.nz. Without the import, the program fails at link time with 'undefined symbol: __mantiq_dict_create'." to cstr))
+        return 1
+
     public fn resolve_type_annotation(
         self as ptr[TypeChecker],
         annot as ptr[TypeAnnotation],
@@ -2040,6 +2057,16 @@ struct TypeChecker:
                 ret_type = make_type(TypeKind.USize)
                 set_node_inferred_type(node, ret_type)
                 return ret_type
+            // Issue #8: Dict/Set constructor calls emit __mantiq_dict_*
+            // runtime calls whose bodies live in std/collections.nz —
+            // without the import the program fails at link time with
+            // "undefined symbol". Diagnose instead.
+            if callee != None to ptr[Node] and node_kind(callee) == NodeType.Identifier:
+                let ci8 as String = node_name(callee)
+                if ci8.data != None to ptr[u8]:
+                    let ci8c as cstr = ci8.data to cstr
+                    if strcmp(ci8c, "Dict" to cstr) == 0 or strcmp(ci8c, "Set" to cstr) == 0 or strcmp(ci8c, "FrozenSet" to cstr) == 0:
+                        let _c8 as i32 = self.check_collections_import(node, "Dict/Set constructor" to cstr)
             var callee_t as ptr[Type] = self.typecheck_node(callee)
             self.fill_default_call_args(node, callee)
             var generic_ctor_t as ptr[Type] = None to ptr[Type]
@@ -3419,6 +3446,10 @@ struct TypeChecker:
                     self.typecheck_node(p)
                 pi = pi + 1 to i64
         elif nt == NodeType.DictLiteral:
+            // Issue #8: dict literals emit __mantiq_dict_create calls whose
+            // bodies live in std/collections.nz — diagnose a missing import
+            // instead of failing at link with "undefined symbol".
+            let _d8 as i32 = self.check_collections_import(node, "dict literal" to cstr)
             ret_type = make_type(TypeKind.Dict)
             let d_items as List[ptr[Node]] = node_declarations(node)
             let d_count as i64 = d_items.length()

@@ -212,6 +212,24 @@ fn test_undeclared_field_diagnostic():
     return True
 
 
+// ── Section 6: dict literal / ctor without the std.collections import is
+// diagnosed (issue #8) instead of failing at link with "undefined symbol:
+// __mantiq_dict_create" (the dict runtime lives in std/collections.nz).
+fn test_collections_import_diagnostic():
+    printf("[TEST] Testing E0315: Dict without std.collections import...\n" to cstr)
+    let bad as cstr = "fn main():\n    let d as Dict[String, String] = {}\n" to cstr
+    let has_err as bool = check_code_has_error(bad, "E0315" to cstr)
+    assert_true(has_err, "Expected E0315 for dict literal without std.collections import" to cstr)
+    let bad_ctor as cstr = "fn main():\n    let d as Dict[String, String] = Dict[String, String]()\n" to cstr
+    let has_err2 as bool = check_code_has_error(bad_ctor, "E0315" to cstr)
+    assert_true(has_err2, "Expected E0315 for Dict ctor without std.collections import" to cstr)
+    let good as cstr = "from std.collections import Dict\nfn main():\n    let d as Dict[String, String] = {}\n" to cstr
+    let clean as bool = check_code_valid(good)
+    assert_true(clean, "Dict literal WITH the import must stay clean" to cstr)
+    printf("  [PASS] dict literal/ctor without import diagnosed (E0315); with import clean.\n" to cstr)
+    return True
+
+
 // ── Main Entry ───────────────────────────────────────────────────────────────
 fn main() -> i32:
     printf("============================================================\n" to cstr)
@@ -224,8 +242,9 @@ fn main() -> i32:
     let t3 as bool = test_pythonic_features()
     let t4 as bool = test_chained_ctor()
     let t5 as bool = test_undeclared_field_diagnostic()
+    let t6 as bool = test_collections_import_diagnostic()
 
-    if t1 and t2 and t3 and t4 and t5:
+    if t1 and t2 and t3 and t4 and t5 and t6:
         printf("============================================================\n" to cstr)
         printf("All Mantiq OOP regression tests PASSED!\n" to cstr)
         printf("============================================================\n" to cstr)
