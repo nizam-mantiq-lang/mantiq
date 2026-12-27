@@ -6,6 +6,39 @@ are tagged (`v*`) and built by the release workflow (tag stamps
 `src/version.nz`, builds the toolchain, packages deb/rpm/archlinux, and
 publishes the GitHub Release + apt repo).
 
+## [0.3.3] — 2026-12-27
+
+The Mantiq-OOP release: constructor semantics and inherited-class fixes
+from the PyThra GUI toolkit port (nizam-mantiq-lang/pythra-mantiq, `mtq/`
+slice) — each chain-gated 54/54 on both boxes.
+
+### Fixed
+
+- **`__init__` now runs at construction** (#15): ctors registered
+  `__init__` for structs only and never invoked parameterized ones —
+  Python-style class bodies were dead code. Classes register `__init__`
+  signatures at decl emission; when a ctor supplies exactly one arg per
+  param it is invoked with the instance slot after field init, byval
+  aggregate params following the ptr-ified define ABI (spill + pass
+  pointer), and the mutated struct reloaded. `super().__init__(kwargs)`
+  chains now run end-to-end.
+- **super() call-arg ABI**: super call sites typed args from raw
+  inference — List/Key/str args went out as i64 or by-value structs
+  against the byval-ified params (invalid IR). They now unwrap kwargs,
+  read logical param types from the signature registries, convert string
+  literals to owned strings, and spill byval aggregates.
+- **Inherited class field indices** (#16): `emit_class_fields` counted
+  raw commas in the base's `__all_fields_` string — aggregate type
+  strings carry commas inside braces, shifting every own-field index of
+  the derived class (Container.padding registered 13 vs emitted 7 →
+  invalid GEPs). Top-level commas only now, with a brace-depth guard.
+- **Unmatched ctor kwargs**: previously fell back to positional
+  insertion, landing in unrelated fields with disagreeing types
+  (`children` → `key`). They now skip the field chain (the value still
+  reaches `__init__`), after walking the `__base_` chain — inherited
+  fields register under the BASE name (`Car(wheels=...)` →
+  `Vehicle.wheels`).
+
 ## [0.3.2] — 2026-12-27
 
 The Mantiq-mode bug-fix release: five OOP/codegen fixes from the PyThra GUI
