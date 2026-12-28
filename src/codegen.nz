@@ -5230,7 +5230,17 @@ struct LLVMCodegen:
                 let cast_in as ptr[Node] = node_left(init_node)
                 if cast_op.data != None to ptr[u8] and strcmp(cast_op.data to cstr, "cstr" to cstr) == 0 and cast_in != None to ptr[Node] and node_kind(cast_in) == NodeType.StringLiteral:
                     str_init_node = cast_in
-            if node_kind(str_init_node) == NodeType.StringLiteral and (deref var_type.data) == 123 to u8:
+            if node_kind(str_init_node) == NodeType.StringLiteral and strcmp(var_type.data to cstr, "{ ptr, ptr }" to cstr) == 0:
+                // #19: Any target — materialize the owned String struct,
+                // then box it into the fat slot. The insertvalue chain
+                // below assumes a String-style 3-field layout and would
+                // write a third field into { ptr, ptr }.
+                let str_st19 as String = if (deref self).target.pointer_size == 4 to usize: String.make("{ ptr, i32, i32 }" to cstr) else: String.make("{ ptr, i64, i64 }" to cstr)
+                let owned_s19 as ptr[u8] = self.emit_string_owned_literal(str_init_node, val_reg, str_st19)
+                val_reg = self.emit_box_to_any(owned_s19, str_st19, init_node)
+                final_reg = val_reg
+                val_type = String.make("{ ptr, ptr }" to cstr)
+            if node_kind(str_init_node) == NodeType.StringLiteral and (deref var_type.data) == 123 to u8 and strcmp(var_type.data to cstr, "{ ptr, ptr }" to cstr) != 0:
                 let str_ptr as ptr[String] = node_str_val_ptr(str_init_node)
                 var raw_len as i64 = 0 to i64
                 if (str_ptr to ptr[u8]) != (None to ptr[u8]):
@@ -6840,8 +6850,12 @@ struct LLVMCodegen:
         if op.data == None:
             return
         if strcmp(op.data to cstr, "=" to cstr) == 0:
-            if (node_inferred_type(right) == None to ptr[Type] or (deref (node_inferred_type(right))).kind == TypeKind.Any) and node_inferred_type(left) != None to ptr[Type]:
-                set_node_inferred_type(right, node_inferred_type(left))
+            // #19: an Any-typed target must not erase the value's own type —
+            // the boxing paths below need it (the dict write path boxes into
+            // the fat { ptr, ptr } slot; the plain path boxes for vars/fields).
+            let lhs_t19 as ptr[Type] = node_inferred_type(left)
+            if (node_inferred_type(right) == None to ptr[Type] or (deref (node_inferred_type(right))).kind == TypeKind.Any) and lhs_t19 != None to ptr[Type] and (deref lhs_t19).kind != TypeKind.Any:
+                set_node_inferred_type(right, lhs_t19)
             var val_reg as ptr[u8] = self.emit_expr(right)
             if node_kind(left) == NodeType.IndexExpr and self.node_index_collection_is_dict(left):
                 let d_slot as ptr[u8] = self.emit_dict_index_slot(left, True)
@@ -6854,6 +6868,20 @@ struct LLVMCodegen:
                         let f_sub_nm as String = node_name(coll_sub)
                         if f_sub_nm.data != None to ptr[u8] and strcmp(f_sub_nm.data to cstr, "macros" to cstr) == 0:
                             d_vt = String.make("%MacroDef" to cstr)
+                // #19: writing into a declared-Any dict slot boxes the value
+                // (fat { ptr, ptr } — data box + RTTI), matching the literal
+                // path. Raw stores wrote half a value: an int literal emitted
+                // `store ptr 7` (invalid IR) and a String struct overflowed
+                // the 16-byte slot.
+                let coll_t19 as ptr[Type] = node_inferred_type(node_left(left))
+                if coll_t19 != None to ptr[Type] and (deref coll_t19).kind == TypeKind.Dict and (deref coll_t19).payload != None to ptr[Type] and (deref (deref coll_t19).payload).kind == TypeKind.Any and strcmp(d_vt.data to cstr, "{ ptr, ptr }" to cstr) != 0:
+                    var box_in as ptr[u8] = val_reg
+                    if node_inferred_type(right) == None to ptr[Type]:
+                        d_vt = String.make("ptr" to cstr)
+                    if node_kind(right) == NodeType.StringLiteral and (strcmp(d_vt.data to cstr, "{ ptr, i64, i64 }" to cstr) == 0 or strcmp(d_vt.data to cstr, "{ ptr, i32, i32 }" to cstr) == 0):
+                        box_in = self.emit_string_owned_literal(right, val_reg, d_vt)
+                    val_reg = self.emit_box_to_any(box_in, d_vt, right)
+                    d_vt = String.make("{ ptr, ptr }" to cstr)
                 if node_kind(right) == NodeType.StringLiteral and (strcmp(d_vt.data to cstr, "{ ptr, i64, i64 }" to cstr) == 0 or strcmp(d_vt.data to cstr, "{ ptr, i32, i32 }" to cstr) == 0):
                     // same rodata-cstr -> owned-String conversion as
                     // coerce_list_item; the slot outlives the literal
@@ -6924,14 +6952,29 @@ struct LLVMCodegen:
                 target_type = self.index_value_llvm(left)
             elif target_t != None to ptr[Type]:
                 target_type = type_to_llvm(target_t)
-            if strcmp(target_type.data to cstr, "{ ptr, ptr }" to cstr) == 0:
+            // #19: assigning into an Any-typed var/field boxes the value into
+            // the fat { ptr, ptr } slot (vars and struct fields store the full
+            // fat; a raw store truncated the RTTI word, and for a literal it
+            // emitted `store { ptr, ptr } 7`). Ref-collection IndexExpr
+            // targets keep the raw-ptr element convention.
+            var boxed_any as bool = False
+            if target_t != None to ptr[Type] and (deref target_t).kind == TypeKind.Any and node_kind(left) != NodeType.IndexExpr and strcmp(val_type.data to cstr, "{ ptr, ptr }" to cstr) != 0:
+                var box_in as ptr[u8] = val_reg
+                if node_inferred_type(right) == None to ptr[Type] and strcmp(val_type.data to cstr, "i64" to cstr) == 0:
+                    val_type = String.make("ptr" to cstr)
+                if node_kind(right) == NodeType.StringLiteral and (strcmp(val_type.data to cstr, "{ ptr, i64, i64 }" to cstr) == 0 or strcmp(val_type.data to cstr, "{ ptr, i32, i32 }" to cstr) == 0):
+                    box_in = self.emit_string_owned_literal(right, val_reg, val_type)
+                val_reg = self.emit_box_to_any(box_in, val_type, right)
+                val_type = String.make("{ ptr, ptr }" to cstr)
+                boxed_any = True
+            if strcmp(target_type.data to cstr, "{ ptr, ptr }" to cstr) == 0 and not boxed_any:
                 if node_kind(left) == NodeType.MemberExpr:
                     let field_name as String = node_name(left)
                     if field_name.data != None:
                         target_type = self.get_struct_field_type("Node" to cstr, field_name.data to cstr)
             if strcmp(target_type.data to cstr, "void" to cstr) == 0 or strcmp(target_type.data to cstr, "{ ptr, ptr }" to cstr) == 0:
                 target_type = val_type
-            if node_kind(right) == NodeType.StringLiteral and (deref target_type.data) == 123 to u8:
+            if node_kind(right) == NodeType.StringLiteral and (deref target_type.data) == 123 to u8 and not boxed_any:
                 let str_ptr as ptr[String] = node_str_val_ptr(right)
                 var raw_len as i64 = 0 to i64
                 if (str_ptr to ptr[u8]) != (None to ptr[u8]):

@@ -1592,7 +1592,11 @@ struct TypeChecker:
                 let init_node as ptr[Node] = node_left(node)
 
                 if annotated_type != None to ptr[Type]:
-                    if node_kind(init_node) == NodeType.NumberLiteral:
+                    // #19: never force Any onto a literal — the literal keeps
+                    // its primitive type so the emit path can box it into the
+                    // { ptr, ptr } slot (propagating Any made
+                    // `var x as Any = 7` emit `store { ptr, ptr } 7`).
+                    if node_kind(init_node) == NodeType.NumberLiteral and (deref annotated_type).kind != TypeKind.Any:
                         set_node_inferred_type(init_node, annotated_type)
                     let init_type as ptr[Type] = self.typecheck_node(init_node)
                     // Propagate the declared Dict type to dict-literal inits:
@@ -2017,7 +2021,11 @@ struct TypeChecker:
                     let _f7 as i32 = self.check_self_field_declared(left)
                 let left_t as ptr[Type] = self.typecheck_node(left)
                 if left_t != None to ptr[Type]:
-                    if node_kind(right) == NodeType.NumberLiteral:
+                    // #19: same guard as the VarDecl init path — an Any-typed
+                    // target must not erase the value's own type, or the
+                    // boxing emit paths can't see it (`(deref d)["k"] = 7`
+                    // on a Dict[String, Any] emitted `store ptr 7`).
+                    if node_kind(right) == NodeType.NumberLiteral and (deref left_t).kind != TypeKind.Any:
                         set_node_inferred_type(right, left_t)
                 let right_t as ptr[Type] = self.typecheck_node(right)
                 ret_type = left_t

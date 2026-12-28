@@ -67,6 +67,36 @@ fn test_any_valued_dict_literal():
         printf("  [PASS] Dict[String, Any] literal boxing.\n" to cstr)
     return
 
+// ── Section 3: Any write paths box (issue #19) ──────────────────────────────
+// Index-assign and var/field assignment into Any-typed slots must box the
+// value (fat { ptr, ptr } — data box + RTTI), matching the literal path.
+// Before: the typechecker erased the value's type to Any and the write
+// paths stored raw — `store ptr 7` for an int literal (invalid IR),
+// `store { ptr, ptr } 7` for a var init, and a String struct overflowed
+// the 16-byte fat slot.
+class AnyBox19:
+    var css as Any
+
+fn test_any_write_paths():
+    printf("[TEST] Any-typed write paths box...\n" to cstr)
+    // dict index-assign: int and String values
+    let e as Dict[String, Any] = {}
+    (deref e)["n"] = 7
+    (deref e)["s"] = "str"
+    assert_true((deref e).len() == 2 to usize, "Any dict index-assign len" to cstr)
+    assert_true((deref e).has("n"), "Any dict index-assign key n" to cstr)
+    assert_true((deref e).has("s"), "Any dict index-assign key s" to cstr)
+    // var init + reassign, and a struct Any field: no Any unbox reader yet,
+    // so the contract is valid IR + correct slot size (runs without
+    // crashing); value round-trips land with the unbox work.
+    var x as Any = 7
+    x = 8
+    let p as AnyBox19 = AnyBox19()
+    (p).css = "x"
+    if failures == 0 to i32:
+        printf("  [PASS] Any-typed write paths box.\n" to cstr)
+    return
+
 // ── Main Entry ───────────────────────────────────────────────────────────────
 fn main() -> i32:
     printf("============================================================\n" to cstr)
@@ -76,6 +106,7 @@ fn main() -> i32:
 
     test_str_alias_dict()
     test_any_valued_dict_literal()
+    test_any_write_paths()
 
     if failures == 0 to i32:
         printf("All Mantiq Dict regression tests PASSED!\n" to cstr)
