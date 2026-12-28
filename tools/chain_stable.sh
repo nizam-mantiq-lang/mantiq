@@ -111,7 +111,7 @@ TEST_FILES=(
     "src/tests/test_set_methods.nz" "src/tests/test_tuple_methods.nz"
     "src/tests/test_bytes_methods.nz" "src/tests/test_allocator_suite.nz"
     "src/tests/test_method_chains.nz"
-    "src/tests/test_mantiq_oop_regressions.mq"
+    "src/tests/test_mantiq_oop_regressions.mq" "src/tests/test_mantiq_dict_regressions.mq"
     "src/tests/test_std_sys.nz"
     "src/tests/test_command.nz"
 )

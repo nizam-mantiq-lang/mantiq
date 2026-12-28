@@ -1,0 +1,85 @@
+// ═════════════════════════════════════════════════════════════════════════════
+// Mantiq (.mq) Dict regression suite — runtime checks
+//
+// Covers issue #18: Dict[str, X] key/value sizing + Any-valued dict literals.
+// Kept separate from test_mantiq_oop_regressions.mq on purpose: that file
+// imports the compiler's own modules AND declares single-letter classes, and
+// importing std.collections.Dict alongside them monomorphizes Tuple.count
+// against a user struct — raw `icmp eq %T` on an aggregate (invalid IR; a
+// separate bug). This file imports only std.collections so the dict paths
+// under test stay isolated.
+// ═════════════════════════════════════════════════════════════════════════════
+
+// ── Imports ──────────────────────────────────────────────────────────────────
+from std.collections import Dict
+
+// ── C FFI Declarations ───────────────────────────────────────────────────────
+extern fn printf(format as cstr, ...) as i32
+
+// ── Helpers ──────────────────────────────────────────────────────────────────
+var failures as i32 = 0 to i32
+
+fn assert_true(cond as bool, msg as cstr):
+    if not cond:
+        printf("  [FAIL] %s\n" to cstr, msg)
+        failures = failures + 1 to i32
+    return
+
+// ── Section 1: str-alias keys/values (issue #18 problem 1) ──────────────────
+// Before the fix the declared key name "str" was missing from
+// dict_key_size_from_name / dict_key_llvm_from_name, so Dict[str, X] was
+// created with (8, 8, 0) — i64-sized keys, no string flag — and any real
+// key store corrupted the table (lookups missed, heap overlap). The value
+// side fell through type_llvm_byte_size to an 8-byte slot for a
+// { ptr, len, cap } struct, memcpy'ing two thirds of every value away.
+fn test_str_alias_dict():
+    printf("[TEST] Dict[str, str] sizing and lookups...\n" to cstr)
+    let d as Dict[str, str] = {}
+    (deref d)["alpha"] = "one"
+    (deref d)["beta"] = "two"
+    assert_true((deref d).len() == 2 to usize, "str-key dict len" to cstr)
+    assert_true((deref d).has("alpha"), "str-key lookup alpha" to cstr)
+    assert_true((deref d).has("beta"), "str-key lookup beta" to cstr)
+    assert_true(not (deref d).has("gamma"), "str-key missing gamma" to cstr)
+    // literal with str-declared K/V: literal keys must be wrapped into the
+    // { ptr, len, cap } storage with the string-key flag set
+    let d2 as Dict[str, str] = {"k1": "v1", "k2": "v2"}
+    assert_true((deref d2).len() == 2 to usize, "str literal dict len" to cstr)
+    assert_true((deref d2).has("k2"), "str literal dict lookup" to cstr)
+    assert_true(not (deref d2).has("v2"), "str literal missing value-as-key" to cstr)
+    if failures == 0 to i32:
+        printf("  [PASS] Dict[str, str] sizing and lookups.\n" to cstr)
+    return
+
+// ── Section 2: Any-valued dict literals (issue #18 problem 2) ───────────────
+// Before the fix, literal items with V=Any stored aggregates raw into the
+// { ptr, ptr } Any slot — `store { ptr, i64, i64 } %s, ptr %any_alloc`
+// was invalid IR and clang rejected the whole module. Values now box via
+// emit_box_to_any (the VarDecl convention): data box + RTTI fat pointer,
+// and the dict's val_size is the 16-byte fat slot.
+fn test_any_valued_dict_literal():
+    printf("[TEST] Dict[String, Any] literal boxing...\n" to cstr)
+    let r as Dict[String, Any] = {"css": "red", "n": 3}
+    assert_true((deref r).len() == 2 to usize, "Any dict len" to cstr)
+    assert_true((deref r).has("css"), "Any dict lookup css" to cstr)
+    assert_true(not (deref r).has("missing"), "Any dict missing key" to cstr)
+    if failures == 0 to i32:
+        printf("  [PASS] Dict[String, Any] literal boxing.\n" to cstr)
+    return
+
+// ── Main Entry ───────────────────────────────────────────────────────────────
+fn main() -> i32:
+    printf("============================================================\n" to cstr)
+    printf("Running Mantiq Dict regression suite (str-alias keys, Any\n" to cstr)
+    printf("values — issue #18)\n" to cstr)
+    printf("============================================================\n" to cstr)
+
+    test_str_alias_dict()
+    test_any_valued_dict_literal()
+
+    if failures == 0 to i32:
+        printf("All Mantiq Dict regression tests PASSED!\n" to cstr)
+        return 0 to i32
+    else:
+        printf("Some Mantiq Dict regression tests FAILED!\n" to cstr)
+        return 1 to i32

@@ -1837,7 +1837,11 @@ struct LLVMCodegen:
         // themselves (named structs resolve through their aliases).
         if k == TypeKind.List and (deref t).fixed_len > 0 to i64 and (deref t).payload != None to ptr[Type]:
             return (deref t).fixed_len * self.type_llvm_byte_size((deref t).payload)
-        if k == TypeKind.String or k == TypeKind.List or k == TypeKind.Dict:
+        // #18: the *Str kinds share the String { ptr, len, cap } repr in
+        // type_to_llvm — without them here the size fell through to
+        // type_size's pointer-width default (Dict[str, str] valued slots
+        // at 8 bytes and memcpy'd two thirds of every value away).
+        if k == TypeKind.String or k == TypeKind.List or k == TypeKind.Dict or k == TypeKind.Utf8Str or k == TypeKind.AsciiStr or k == TypeKind.WebStr or k == TypeKind.RangeStr:
             return ((deref self).target.pointer_size * 3 to usize) to i64
         if k == TypeKind.Option:
             return ((deref self).target.pointer_size * 2 to usize) to i64
@@ -16049,6 +16053,7 @@ struct LLVMCodegen:
         var v_size as i64 = 4 to i64
         var is_str as bool = False
         var is_heap_str as bool = False
+        var v_is_any as bool = False
 
         var k_declared as bool = False
         var v_declared as bool = False
@@ -16062,13 +16067,24 @@ struct LLVMCodegen:
             if (deref dict_t).name.data != None to ptr[u8] and (deref dict_t).name.len > 0 to usize:
                 k_size = self.dict_key_size_from_name((deref dict_t).name.data to cstr)
                 k_declared = True
+                // #18: the declared key name drives the string-key flag —
+                // `str` and the *Str variants behave like String keys
+                // (runtime key_match treats flags 1 and 2 identically).
                 if strcmp((deref dict_t).name.data to cstr, "String" to cstr) == 0:
                     is_heap_str = True
+                elif strcmp((deref dict_t).name.data to cstr, "str" to cstr) == 0 or strcmp((deref dict_t).name.data to cstr, "AsciiStr" to cstr) == 0 or strcmp((deref dict_t).name.data to cstr, "Utf8Str" to cstr) == 0 or strcmp((deref dict_t).name.data to cstr, "WebStr" to cstr) == 0 or strcmp((deref dict_t).name.data to cstr, "RangeStr" to cstr) == 0:
+                    is_str = True
             if (deref dict_t).payload != None to ptr[Type]:
                 let v_t as ptr[Type] = (deref dict_t).payload
                 v_type = type_to_llvm(v_t)
                 v_size = self.type_llvm_byte_size(v_t)
                 v_declared = True
+                // #18: Any values are { ptr, ptr } fat slots (16 bytes on
+                // 64-bit); type_size(Any) falls back to the pointer width,
+                // which would memcpy half a fat value into each slot.
+                if (deref v_t).kind == TypeKind.Any:
+                    v_is_any = True
+                    v_size = (deref self).target.pointer_size * 2 to i64
         let items as List[ptr[Node]] = node_declarations(node)
         let count as i64 = items.length()
 
@@ -16170,7 +16186,26 @@ struct LLVMCodegen:
                 // an i32 key literal in a Dict[i64, _] must be sext'd
                 // before storing/hashing 8 bytes).
                 var key_real as ptr[u8] = self.coerce_list_item(key_node, k_type, key_val)
-                var val_real as ptr[u8] = self.coerce_list_item(val_node, v_type, val_val)
+                // #18: a declared Any value stores the fat { ptr, ptr }
+                // (data box + RTTI) via the same emit_box_to_any convention
+                // as the VarDecl init path — storing an aggregate raw made
+                // `store { ptr, i64, i64 } ... , ptr %any_alloc` invalid IR.
+                var val_real as ptr[u8] = None to ptr[u8]
+                if v_is_any:
+                    let iv_any_t as ptr[Type] = node_inferred_type(val_node)
+                    let iv_any_type as String = type_to_llvm(iv_any_t)
+                    if node_kind(val_node) == NodeType.StringLiteral:
+                        // bare cstr reg is not a String struct — materialize
+                        // the owned String first, then box it
+                        let owned_v as ptr[u8] = self.emit_string_owned_literal(val_node, val_val, iv_any_type)
+                        val_real = self.emit_box_to_any(owned_v, iv_any_type, val_node)
+                    elif strcmp(iv_any_type.data to cstr, "{ ptr, ptr }" to cstr) == 0:
+                        // already an Any fat value — store as-is
+                        val_real = val_val
+                    else:
+                        val_real = self.emit_box_to_any(val_val, iv_any_type, val_node)
+                else:
+                    val_real = self.coerce_list_item(val_node, v_type, val_val)
                 // String-literal keys/values: emit_expr yields a bare cstr
                 // ptr, but the dict stores the { ptr, len } struct (the
                 // read path wraps via wrap_string_literal_key — the write
@@ -17499,7 +17534,8 @@ struct LLVMCodegen:
     // must store and hash the key in exactly the form the read path does
     // (same bytes, same width) or lookups miss.
     public fn dict_key_llvm_from_name(self as ptr[LLVMCodegen], name as cstr) as String:
-        if strcmp(name, "String" to cstr) == 0 or strcmp(name, "AsciiStr" to cstr) == 0 or strcmp(name, "Utf8Str" to cstr) == 0 or strcmp(name, "WebStr" to cstr) == 0 or strcmp(name, "RangeStr" to cstr) == 0:
+        // #18: `str` joins the String-family aliases (same { ptr, len, cap }).
+        if strcmp(name, "String" to cstr) == 0 or strcmp(name, "str" to cstr) == 0 or strcmp(name, "AsciiStr" to cstr) == 0 or strcmp(name, "Utf8Str" to cstr) == 0 or strcmp(name, "WebStr" to cstr) == 0 or strcmp(name, "RangeStr" to cstr) == 0:
             if (deref self).target.pointer_size == 4 to usize:
                 return String.make("{ ptr, i32, i32 }" to cstr)
             return String.make("{ ptr, i64, i64 }" to cstr)
@@ -17533,7 +17569,11 @@ struct LLVMCodegen:
         return String.make("i64" to cstr)
 
     public fn dict_key_size_from_name(self as ptr[LLVMCodegen], name as cstr) as i64:
-        if strcmp(name, "String" to cstr) == 0:
+        // #18: the str alias and the *Str variants share the String
+        // { ptr, len, cap } storage — without them Dict[str, X] fell
+        // through to the i64 default (key size 8, no string flag) and
+        // any real key store corrupted the table.
+        if strcmp(name, "String" to cstr) == 0 or strcmp(name, "str" to cstr) == 0 or strcmp(name, "AsciiStr" to cstr) == 0 or strcmp(name, "Utf8Str" to cstr) == 0 or strcmp(name, "WebStr" to cstr) == 0 or strcmp(name, "RangeStr" to cstr) == 0:
             if (deref self).target.pointer_size == 4 to usize:
                 return 12 to i64
             return 24 to i64
@@ -17590,6 +17630,10 @@ struct LLVMCodegen:
                 t = (deref t).payload
             if (deref t).kind == TypeKind.Dict and (deref t).payload != None to ptr[Type]:
                 let pt as ptr[Type] = (deref t).payload
+                // #18: Any slots are { ptr, ptr } fat values (matches the
+                // Any branch in emit_dict_literal's v_size).
+                if (deref pt).kind == TypeKind.Any:
+                    return (deref self).target.pointer_size * 2 to i64
                 if (deref pt).kind == TypeKind.Struct and (deref pt).name.data != None:
                     return self.resolve_struct_size((deref pt).name)
                 return type_size(pt)
