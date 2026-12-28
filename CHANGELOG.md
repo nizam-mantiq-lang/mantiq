@@ -6,6 +6,29 @@ are tagged (`v*`) and built by the release workflow (tag stamps
 `src/version.nz`, builds the toolchain, packages deb/rpm/archlinux, and
 publishes the GitHub Release + apt repo).
 
+## [0.3.5] — 2026-12-28
+
+The dict-correctness release from the PyThra port (nizam-mantiq-lang/
+pythra-mantiq, `mtq/` slice) — chain-gated 55/55 (new dict regression
+file).
+
+### Fixed
+
+- **`Dict[str, X]` key/value sizing** (#18): the `str` alias and the
+  `*Str` variants were missing from the dict name tables — dicts were
+  created with 8-byte keys, no string flag, and 8-byte value slots,
+  corrupting the table on any real store. `dict_key_size_from_name`,
+  `dict_key_llvm_from_name`, and `type_llvm_byte_size` now treat the
+  string-family aliases like `String` (24-byte `{ ptr, len, cap }`
+  storage on 64-bit).
+- **`Any`-valued dict literals box** (#18): literal items with a
+  declared `Any` value type stored aggregates raw into the fat slot —
+  invalid IR (`store { ptr, i64, i64 }` into `{ ptr, ptr }`), clang
+  rejected the module. Values now box via `emit_box_to_any` (the
+  VarDecl convention: data box + RTTI), with string literals
+  materialized owned first; slot size is the 16-byte fat value on both
+  the write and read sides.
+
 ## [0.3.4] — 2026-12-27
 
 The Mantiq-OOP completion release: inherited method calls from the PyThra
