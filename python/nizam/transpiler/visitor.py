@@ -616,6 +616,14 @@ class NizamTranspilerVisitor(ast.NodeVisitor):
             op_name = " and " if isinstance(node.op, ast.And) else " or "
             parts = [self.visit_expr(val) for val in node.values]
             return f"({op_name.join(parts)})"
+        if isinstance(node, ast.IfExp):
+            # Python ternary `body if test else orelse` -> Mantiq's native
+            # ternary (same spelling). Previously unhandled, so every
+            # ternary lowered to an empty expression slot (`_children = ,`).
+            body = self.visit_expr(node.body)
+            test = self.visit_expr(node.test)
+            orelse = self.visit_expr(node.orelse)
+            return f"({body} if {test} else {orelse})"
         if isinstance(node, ast.Call):
             return self._format_call(node)
         if isinstance(node, ast.Attribute):
