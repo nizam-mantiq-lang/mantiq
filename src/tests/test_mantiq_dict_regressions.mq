@@ -97,16 +97,41 @@ fn test_any_write_paths():
         printf("  [PASS] Any-typed write paths box.\n" to cstr)
     return
 
+// ── Section 4: Any-valued reads unbox (issue #22) ───────────────────────────
+// Reading an Any slot back into a typed context via `expr to T` must unbox
+// the fat { ptr, ptr } (data box + RTTI). Before: the cast had no
+// unbox direction — dict-index reads loaded the data word as a bare ptr
+// and var reads kept the fat, so the typed store was invalid IR.
+fn test_any_read_unbox():
+    printf("[TEST] Any-valued reads unbox...\n" to cstr)
+    // dict-index unbox: String value + i32 value
+    let r as Dict[String, Any] = {"css": "red", "n": 42}
+    let css as String = r["css"] to String
+    let n as i32 = r["n"] to i32
+    assert_true(css.len == 3 to usize, "unboxed dict String len" to cstr)
+    assert_true(n == 42 to i32, "unboxed dict i32 value" to cstr)
+    // var unbox: int + String
+    var xv as Any = 7
+    let nv as i32 = xv to i32
+    assert_true(nv == 7 to i32, "unboxed var i32 value" to cstr)
+    var sv as Any = "hi"
+    let csv as String = sv to String
+    assert_true(csv.len == 2 to usize, "unboxed var String len" to cstr)
+    if failures == 0 to i32:
+        printf("  [PASS] Any-valued reads unbox.\n" to cstr)
+    return
+
 // ── Main Entry ───────────────────────────────────────────────────────────────
 fn main() -> i32:
     printf("============================================================\n" to cstr)
     printf("Running Mantiq Dict regression suite (str-alias keys, Any\n" to cstr)
-    printf("values — issue #18)\n" to cstr)
+    printf("values — issues #18/#19/#22)\n" to cstr)
     printf("============================================================\n" to cstr)
 
     test_str_alias_dict()
     test_any_valued_dict_literal()
     test_any_write_paths()
+    test_any_read_unbox()
 
     if failures == 0 to i32:
         printf("All Mantiq Dict regression tests PASSED!\n" to cstr)

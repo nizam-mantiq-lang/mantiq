@@ -15435,6 +15435,32 @@ struct LLVMCodegen:
             target_type = String.make("ptr" to cstr)
         if strcmp(target_type.data to cstr, "{ ptr, ptr }" to cstr) == 0 or (target_op.data != None and strcmp(target_op.data to cstr, "Any" to cstr) == 0):
             return self.emit_box_to_any(operand_val, source_type, operand)
+        // #22: Any-source unbox — the operand holds a fat { ptr, ptr } (or,
+        // for dict-index reads, the data word itself); the target type tells
+        // us what the box contains. Scalars and String/user structs are
+        // loaded out of the data box; ptr/class targets are the data word.
+        if strcmp(source_type.data to cstr, "{ ptr, ptr }" to cstr) == 0 and strcmp(target_type.data to cstr, "{ ptr, ptr }" to cstr) != 0 and strcmp(target_type.data to cstr, "void" to cstr) != 0:
+            var data_reg as ptr[u8] = operand_val
+            if not (operand != None to ptr[Node] and node_kind(operand) == NodeType.IndexExpr and self.node_index_collection_is_dict(operand)):
+                // fat-shaped register (Any var read, etc.) — take the data word
+                let data_tmp as ptr[u8] = self.fresh_temp()
+                append_cstr(ref (deref self).main_out, "  ")
+                append_cstr(ref (deref self).main_out, data_tmp to cstr)
+                append_cstr(ref (deref self).main_out, " = extractvalue { ptr, ptr } ")
+                append_cstr(ref (deref self).main_out, operand_val to cstr)
+                append_cstr(ref (deref self).main_out, ", 0\n")
+                data_reg = data_tmp
+            if strcmp(target_type.data to cstr, "ptr" to cstr) != 0:
+                let unbox_reg as ptr[u8] = self.fresh_temp()
+                append_cstr(ref (deref self).main_out, "  ")
+                append_cstr(ref (deref self).main_out, unbox_reg to cstr)
+                append_cstr(ref (deref self).main_out, " = load ")
+                append_str(ref (deref self).main_out, target_type)
+                append_cstr(ref (deref self).main_out, ", ptr ")
+                append_cstr(ref (deref self).main_out, data_reg to cstr)
+                append_cstr(ref (deref self).main_out, "\n")
+                return unbox_reg
+            return data_reg
         if operand != None to ptr[Node] and node_kind(operand) == NodeType.StringLiteral and (deref target_type.data) == 105 to u8:
             let reg as ptr[u8] = self.fresh_temp()
             append_cstr(ref (deref self).main_out, "  ")
