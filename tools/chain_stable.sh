@@ -7,8 +7,12 @@
 #   runtime.c defs are weak as a collision safety net. Output: fixed7 built
 #   in one shot, zero runtime code inside.
 #   Gate: nm-sweep fixed7 for undefined mantiq symbols, then the FULL
-#   suite (TEST_FILES array) with a FRESH journal (rt_nolink.state).
-#   Promote: only if the full suite passes.
+#   suite (TEST_FILES array) with a FRESH journal (rt_nolink.state), then
+#   the SELF-HOST check: fixed7 rebuilds src/main.nz and the rebuilt
+#   compiler must build+run src/tests/selfhost_probe.mq (Dict runtime +
+#   std/string.nz). Catches compilers that pass the suite as user programs
+#   but cannot rebuild themselves (#21/#22 class).
+#   Promote: only if the full suite AND the self-host check pass.
 set -u
 ROOT=/home/red-x/code/nizam-lang/mantiq
 TOOLS=/home/red-x/.local/share/nizam-tools
@@ -148,7 +152,37 @@ for test_file in "${TEST_FILES[@]}"; do
     fi
     echo "" >> "$BIGLOG"
 done
-log "suite tally: $PASSED passed, $FAILED failed (of ${#TEST_FILES[@]})"
+
+# ── Self-host regression gate ────────────────────────────────────────────────
+# The suite runs on fixed7 as USER programs, so it cannot see a self-hosting
+# regression: a compiler that mis-compiles ITS OWN source passes the suite
+# but dies on the next rebuild (#21/#22 class — the #19/#22 Any-boxing/unbox
+# codegen corrupted global assignments and String_append only when building
+# main.nz). Rebuild the compiler with itself; the result must still build
+# and run src/tests/selfhost_probe.mq (Dict runtime + std/string.nz
+# compilation). Gates the promotion via FAILED.
+log "self-host check: fixed7 rebuilds src/main.nz (promotion gate)"
+rm -rf "$ROOT/.mantiq_cache"
+SH_BIN=$TOOLS/nizam-selfhost-test
+if timeout 1800 "$WRAP" build "$ROOT/src/main.nz" -o "$SH_BIN" --release --no-cache --lib-dir "$ROOT" \
+    > "$TOOLS/selfhost_test.build" 2>&1; then
+    log "self-host build OK ($(stat -c%s "$SH_BIN" 2>/dev/null || echo '?') bytes)"
+    if timeout 300 "$SH_BIN" build "$ROOT/src/tests/selfhost_probe.mq" -o /tmp/rtu_selfhost_probe --lib-dir "$ROOT" \
+        > "$TOOLS/selfhost_probe.build" 2>&1 && timeout 60 /tmp/rtu_selfhost_probe > "$TOOLS/selfhost_probe.run" 2>&1; then
+        log "self-host probe PASS (rebuilt compiler emits Dict/string runtime)"
+    else
+        log "FATAL: self-host probe FAILED (rebuilt compiler drops runtime fns or miscompiles string.nz)"
+        sed 's/\x1b\[[0-9;]*m//g' "$TOOLS/selfhost_probe.build" 2>/dev/null | tail -4 >> "$LOG"
+        tail -3 "$TOOLS/selfhost_probe.run" 2>/dev/null >> "$LOG"
+        FAILED=$((FAILED+1))
+    fi
+else
+    log "FATAL: self-host BUILD failed (fixed7 cannot rebuild the compiler source)"
+    sed 's/\x1b\[[0-9;]*m//g' "$TOOLS/selfhost_test.build" | tail -6 >> "$LOG"
+    FAILED=$((FAILED+1))
+fi
+
+log "suite tally: $PASSED passed, $FAILED failed (of ${#TEST_FILES[@]}; FAILED includes the self-host gate)"
 grep -a "\[FAILED\]" "$BIGLOG" | head -10 | while read -r l; do log "$l"; done
 
 # ── promote if the full suite passes ──

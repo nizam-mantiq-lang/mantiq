@@ -1,0 +1,28 @@
+// ── Self-host probe (chain promotion gate) ──────────────────────────────────
+// NOT part of the suite TEST_FILES list: this file is built by the chain's
+// self-host step with the REBUILT compiler (fixed7 -> selfhost), to verify
+// the compiler can rebuild itself AND still emit the collections/string
+// runtime correctly. Covers the #21 failure class, which the suite cannot
+// see (the suite runs on the stage compiler as user programs; a compiler
+// that mis-compiles ITS OWN source passes the suite but dies on rebuild).
+from std.collections import Dict
+from std.string import String
+
+extern fn printf(format as cstr, ...) as i32
+
+fn main() -> i32:
+    // Dict runtime: literal creation, hash, get_or_insert, lookup — the
+    // functions a broken self-host drops (undefined __mantiq_dict_*).
+    let d as Dict[String, i32] = {"a": 1, "b": 2}
+    if d.len() != 2 to usize:
+        return 1 to i32
+    if not d.has("a"):
+        return 2 to i32
+    if not d.has("b"):
+        return 3 to i32
+    // std/string.nz compilation (String_append et al) + String struct reads
+    let s as String = String.make("selfhost")
+    if s.len != 8 to usize:
+        return 4 to i32
+    printf("selfhost-ok\n" to cstr)
+    return 0 to i32
