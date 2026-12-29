@@ -6958,7 +6958,16 @@ struct LLVMCodegen:
             // emitted `store { ptr, ptr } 7`). Ref-collection IndexExpr
             // targets keep the raw-ptr element convention.
             var boxed_any as bool = False
-            if target_t != None to ptr[Type] and (deref target_t).kind == TypeKind.Any and node_kind(left) != NodeType.IndexExpr and strcmp(val_type.data to cstr, "{ ptr, ptr }" to cstr) != 0:
+            // #21: a global's storage is its DECLARED type, not a fat Any
+            // slot — boxing `sema_iface_mode = v` (bool) stored 16 bytes into
+            // a 1-byte global and corrupted the compiler's sema state, which
+            // cascaded into broken self-hosting. Any boxing applies to local
+            // vars / struct fields only.
+            var left_is_global as bool = False
+            if node_kind(left) == NodeType.Identifier:
+                if (deref self).global_vars.has(node_name(left)):
+                    left_is_global = True
+            if target_t != None to ptr[Type] and (deref target_t).kind == TypeKind.Any and node_kind(left) != NodeType.IndexExpr and strcmp(val_type.data to cstr, "{ ptr, ptr }" to cstr) != 0 and not left_is_global:
                 var box_in as ptr[u8] = val_reg
                 if node_inferred_type(right) == None to ptr[Type] and strcmp(val_type.data to cstr, "i64" to cstr) == 0:
                     val_type = String.make("ptr" to cstr)
@@ -15441,7 +15450,13 @@ struct LLVMCodegen:
         // loaded out of the data box; ptr/class targets are the data word.
         if strcmp(source_type.data to cstr, "{ ptr, ptr }" to cstr) == 0 and strcmp(target_type.data to cstr, "{ ptr, ptr }" to cstr) != 0 and strcmp(target_type.data to cstr, "void" to cstr) != 0:
             var data_reg as ptr[u8] = operand_val
-            if not (operand != None to ptr[Node] and node_kind(operand) == NodeType.IndexExpr and self.node_index_collection_is_dict(operand)):
+            // #21: the unbox extractvalue is only valid for STORED Any values
+            // (vars/fields — their slot holds the fat). A call result is a
+            // concrete value; when its inferred type reads Any (unresolved
+            // callee, e.g. std/string.nz's resize), extracting a data word
+            // from the ptr register emitted invalid IR (String_append died).
+            let cast_operand_is_call as bool = operand != None to ptr[Node] and node_kind(operand) == NodeType.CallExpr
+            if not cast_operand_is_call and not (operand != None to ptr[Node] and node_kind(operand) == NodeType.IndexExpr and self.node_index_collection_is_dict(operand)):
                 // fat-shaped register (Any var read, etc.) — take the data word
                 let data_tmp as ptr[u8] = self.fresh_temp()
                 append_cstr(ref (deref self).main_out, "  ")
