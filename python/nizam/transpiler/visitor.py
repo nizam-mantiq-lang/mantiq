@@ -256,8 +256,10 @@ class NizamTranspilerVisitor(ast.NodeVisitor):
                 "// RTTI-backed ones (isinstance: RTTI type-name check; hash: a\n"
                 "// generic value hash — both need compiler/runtime support). These\n"
                 "// take Mantiq Any, never CPython objects; nothing here links Python.\n"
-                "fn __py_isinstance(v as Any, type_names as cstr) as bool:\n"
-                "    return False\n\n"
+                "// isinstance lowers to a native strcmp-disjunction over\n"
+                "// __mantiq_type_name (a codegen builtin reading the Any fat's RTTI).\n"
+                "extern fn __mantiq_type_name(v as Any) as cstr\n\n"
+                "extern fn strcmp(s1 as cstr, s2 as cstr) as i32\n\n"
                 "fn __py_hash(v as Any) as i64:\n"
                 "    return 0 to i64\n\n"
                 "fn __py_sorted(v as Any) as Any:\n"
@@ -888,12 +890,20 @@ class NizamTranspilerVisitor(ast.NodeVisitor):
         # shim calls (needs_pybuiltins emits the prelude). isinstance carries
         # the checked type NAME(S) so the shim can dispatch; #12 tracks real
         # implementations (RTTI type-name checks, generic value hash).
-        if isinstance(node.func, ast.Name) and node.func.id in ("isinstance", "hash", "sorted", "tuple", "set"):
+        if isinstance(node.func, ast.Name) and node.func.id in ("isinstance", "type", "hash", "sorted", "tuple", "set"):
             self.needs_pybuiltins = True
             if node.func.id == "isinstance" and len(node.args) >= 2:
+                # #12: NATIVE isinstance — the value's RTTI type name (the
+                # __mantiq_type_name codegen builtin reads the Any fat's RTTI
+                # descriptor) compared against the target type names. No
+                # CPython: the names are Mantiq type names.
                 val_str = self.visit_expr(node.args[0])
                 names = self._py_type_names(node.args[1])
-                return f'__py_isinstance({val_str}, "{names}" to cstr)'
+                parts = [f'strcmp(__mantiq_type_name({val_str}), "{n}" to cstr) == 0 to i32' for n in names]
+                return "(" + " or ".join(parts) + ")"
+            if node.func.id == "type" and len(node.args) == 1:
+                # type(x) -> the native RTTI type name
+                return f"__mantiq_type_name({self.visit_expr(node.args[0])})"
             if node.func.id == "hash" and len(node.args) == 1:
                 return f"__py_hash({self.visit_expr(node.args[0])})"
             if node.func.id == "sorted":
@@ -929,17 +939,34 @@ class NizamTranspilerVisitor(ast.NodeVisitor):
         args_str = ", ".join(arg_parts)
         return f"{func_str}({args_str})"
 
-    def _py_type_names(self, node: ast.AST) -> str:
-        """Type names for isinstance lowering: 'str', or 'str|int' for tuples."""
-        if isinstance(node, ast.Name):
-            return node.id
-        if isinstance(node, ast.Attribute):
-            return node.attr
+    _PY_TO_MANTIQ_TYPE = {
+        "str": "String", "int": "i64", "float": "f64", "bool": "bool",
+        "list": "List", "dict": "Dict", "set": "Set", "tuple": "Tuple",
+        "object": "Any", "Any": "Any", "bytes": "Bytes",
+    }
+
+    def _py_type_names(self, node: ast.AST) -> list:
+        """Mantiq type names for isinstance lowering (native RTTI names,
+        not Python identifiers): 'str' -> 'String', a user class keeps its
+        name. Returns a list (one per checked type)."""
+        out = []
+        self._collect_type_names(node, out)
+        return out
+
+    def _collect_type_names(self, node: ast.AST, out: list):
         if isinstance(node, ast.Tuple):
-            return "|".join(self._py_type_names(e) for e in node.elts)
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            return node.value
-        return "unknown"
+            for e in node.elts:
+                self._collect_type_names(e, out)
+            return
+        if isinstance(node, ast.Name):
+            nm = node.id
+        elif isinstance(node, ast.Attribute):
+            nm = node.attr
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            nm = node.value
+        else:
+            nm = "Any"
+        out.append(self._PY_TO_MANTIQ_TYPE.get(nm, nm))
 
     def _format_print_call(self, args: List[ast.AST]) -> str:
         if not args:

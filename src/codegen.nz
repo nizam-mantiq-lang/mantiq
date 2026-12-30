@@ -8250,6 +8250,38 @@ struct LLVMCodegen:
                                 let a_buf as ptr[u8] = make[u8](32 to usize) to ptr[u8]
                                 let _ as i32 = sprintf(a_buf, "%lld" to cstr, al_val)
                                 return a_buf
+                        if strcmp(c_name.data to cstr, "__mantiq_type_name" to cstr) == 0:
+                            // #12: native RTTI type-name of an Any value — the
+                            // building block for Python's type()/isinstance()
+                            // WITHOUT CPython. The Any fat { data, rtti }
+                            // carries the RTTI descriptor { type_id@0,
+                            // name@8, parent@16, n@20, ids@24 }; return the
+                            // name cstr. Any values are always boxed with
+                            // RTTI (the #18/#19 box paths), so the rtti field
+                            // is present.
+                            if args.length() > 0 to i64:
+                                let tn_arg as ptr[Node] = get_node_decl(ref args, 0 to i64)
+                                let tn_v as ptr[u8] = self.emit_expr(tn_arg)
+                                let tn_rtti as ptr[u8] = self.fresh_temp()
+                                append_cstr(ref (deref self).main_out, "  ")
+                                append_cstr(ref (deref self).main_out, tn_rtti to cstr)
+                                append_cstr(ref (deref self).main_out, " = extractvalue { ptr, ptr } ")
+                                append_cstr(ref (deref self).main_out, tn_v to cstr)
+                                append_cstr(ref (deref self).main_out, ", 1\n")
+                                let tn_np as ptr[u8] = self.fresh_temp()
+                                append_cstr(ref (deref self).main_out, "  ")
+                                append_cstr(ref (deref self).main_out, tn_np to cstr)
+                                append_cstr(ref (deref self).main_out, " = getelementptr i8, ptr ")
+                                append_cstr(ref (deref self).main_out, tn_rtti to cstr)
+                                append_cstr(ref (deref self).main_out, ", i64 8\n")
+                                let tn_nm as ptr[u8] = self.fresh_temp()
+                                append_cstr(ref (deref self).main_out, "  ")
+                                append_cstr(ref (deref self).main_out, tn_nm to cstr)
+                                append_cstr(ref (deref self).main_out, " = load ptr, ptr ")
+                                append_cstr(ref (deref self).main_out, tn_np to cstr)
+                                append_cstr(ref (deref self).main_out, "\n")
+                                return tn_nm
+                            return "null" to ptr[u8]
                         if strcmp(c_name.data to cstr, "py_import" to cstr) == 0:
                             (deref self).has_python_embed = True
                             if args.length() > 0 to i64:
@@ -18726,6 +18758,16 @@ struct LLVMCodegen:
                 // pointer and free them. Skip the drop for array-typed
                 // slots (the Move-only value dies with the slot).
                 if llvm_t.len > 0 to usize and (deref llvm_t.data) == 91 to u8:
+                    i = i + 1 to i64
+                    continue
+                if llvm_t.len > 0 to usize and strcmp(llvm_t.data to cstr, "{ ptr, ptr }" to cstr) == 0:
+                    // Any slots hold the fat { data_box, rtti } — the box32
+                    // data is bump-allocated, never owned. The borrow checker
+                    // resolves the slot's sem type from the INIT (String.make
+                    // -> "String"), so without this skip an Any var with a
+                    // String/aggregate init gets __nizam_drop_String and
+                    // frees the box32 slab (heap corruption, intermittent
+                    // segfault). Any slots get no drop.
                     i = i + 1 to i64
                     continue
                 let div_key as StringBuilder = StringBuilder.make()
