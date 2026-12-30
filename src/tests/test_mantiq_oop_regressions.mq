@@ -197,18 +197,20 @@ fn test_chained_ctor():
 // the field as a String handle by default — an i32 store emitted invalid IR
 // silently. Now: E0315 with an actionable help message; declared and
 // inherited fields stay clean.
-fn test_undeclared_field_diagnostic():
-    printf("[TEST] Testing E0315: Undeclared self-field assignment...\n" to cstr)
-    let bad as cstr = "class Zed5:\n    fn __init__(self, n as i32):\n        (deref self).name = n\n" to cstr
-    let has_err as bool = check_code_has_error(bad, "E0315" to cstr)
-    assert_true(has_err, "Expected E0315 for undeclared self-field assignment" to cstr)
-    let good as cstr = "class Zed5:\n    var name as i32\n    fn __init__(self, n as i32):\n        (deref self).name = n\n" to cstr
-    let clean as bool = check_code_valid(good)
-    assert_true(clean, "Declared self-field assignment must stay clean" to cstr)
+fn test_implicit_field_creation():
+    printf("[TEST] Testing #13: implicit field creation from __init__...\n" to cstr)
+    // Python parity (#13, replaces the #7 E0315 diagnostic): self.name = n
+    // with no declaration auto-creates the field with the assigned type.
+    let implicit as cstr = "class Zed5:\n    fn __init__(self, n as i32):\n        (deref self).name = n\n" to cstr
+    let clean as bool = check_code_valid(implicit)
+    assert_true(clean, "Implicit self-field assignment must compile (field auto-created)" to cstr)
+    let declared as cstr = "class Zed5:\n    var name as i32\n    fn __init__(self, n as i32):\n        (deref self).name = n\n" to cstr
+    let clean2 as bool = check_code_valid(declared)
+    assert_true(clean2, "Declared self-field assignment must stay clean" to cstr)
     let inh as cstr = "class BaseZ5:\n    var v as i32\n\nclass SubZ5(BaseZ5):\n    fn init_z(self):\n        (deref self).v = 1 to i32\n" to cstr
-    let clean2 as bool = check_code_valid(inh)
-    assert_true(clean2, "Inherited declared field must stay clean" to cstr)
-    printf("  [PASS] undeclared self-field assignment rejected (E0315); declared/inherited clean.\n" to cstr)
+    let clean3 as bool = check_code_valid(inh)
+    assert_true(clean3, "Inherited declared field must stay clean" to cstr)
+    printf("  [PASS] implicit field creation (#13); declared/inherited clean.\n" to cstr)
     return True
 
 
@@ -348,7 +350,7 @@ fn main() -> i32:
     let t2 as bool = test_single_letter_classes()
     let t3 as bool = test_pythonic_features()
     let t4 as bool = test_chained_ctor()
-    let t5 as bool = test_undeclared_field_diagnostic()
+    let t5 as bool = test_implicit_field_creation()
     let t6 as bool = test_collections_import_diagnostic()
     let t7 as bool = test_deref_value_collection_receiver()
     let t8 as bool = test_cls_member_diagnostic()

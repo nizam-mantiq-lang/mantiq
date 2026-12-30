@@ -6,7 +6,7 @@ from std.string import String, StringBuilder
 
 from error import Diagnostic
 from sema import Sema, make_scope, make_symbol
-from symbols import LanguageMode, Node, NodeType, Scope, Span, Symbol, SymbolKind, TypeAnnotation, make_node, node_access_modifier, node_auto_drops, node_body, node_cond, node_declarations, node_else_branch, node_file_path, node_imported_symbols, node_inferred_type, node_is_async, node_is_extern, node_is_final, node_is_float, node_is_mut, node_is_override, node_is_variadic, node_kind, node_left, node_module_name, node_name, node_name_ptr, node_op, node_params, node_return_names, node_return_type_annot, node_return_type_annots, node_right, node_span, node_str_val, node_target, node_then_branch, node_type_annots, node_val, set_node_access_modifier, set_node_body, set_node_cond, set_node_declarations, set_node_else_branch, set_node_inferred_type, set_node_is_async, set_node_is_extern, set_node_is_final, set_node_is_float, set_node_is_mut, set_node_is_override, set_node_is_variadic, set_node_left, set_node_module_name, set_node_name, set_node_op, set_node_params, set_node_return_type_annot, set_node_right, set_node_str_val, set_node_target, set_node_then_branch, set_node_type_annots, set_node_val
+from symbols import FieldDeclData, LanguageMode, Node, NodeType, Scope, Span, Symbol, SymbolKind, TypeAnnotation, make_node, node_access_modifier, node_auto_drops, node_body, node_cond, node_declarations, node_else_branch, node_file_path, node_imported_symbols, node_inferred_type, node_is_async, node_is_extern, node_is_final, node_is_float, node_is_mut, node_is_override, node_is_variadic, node_kind, node_left, node_module_name, node_name, node_name_ptr, node_op, node_params, node_return_names, node_return_type_annot, node_return_type_annots, node_right, node_span, node_str_val, node_target, node_then_branch, node_type_annots, node_val, set_node_access_modifier, set_node_body, set_node_cond, set_node_declarations, set_node_else_branch, set_node_inferred_type, set_node_is_async, set_node_is_extern, set_node_is_final, set_node_is_float, set_node_is_mut, set_node_is_override, set_node_is_variadic, set_node_left, set_node_module_name, set_node_name, set_node_op, set_node_params, set_node_return_type_annot, set_node_right, set_node_str_val, set_node_target, set_node_then_branch, set_node_type_annots, set_node_val
 from types import Type, TypeKind, make_channel_type, make_class_type, make_color_type, make_enum_type, make_interface_type, make_list_type, make_ptr_type, make_struct_type, make_type, make_union_type
 
 
@@ -912,7 +912,7 @@ struct TypeChecker:
     // its bases. Codegen's heuristic field table defaults unregistered
     // fields to a String handle, so assigning e.g. an i32 to an undeclared
     // field emitted invalid IR silently. Returns 1 when a diagnostic fired.
-    public fn check_self_field_declared(self as ptr[TypeChecker], member as ptr[Node]) as i32:
+    public fn register_implicit_self_field(self as ptr[TypeChecker], member as ptr[Node], value_node as ptr[Node]) as i32:
         let obj7 as ptr[Node] = node_left(member)
         if obj7 == None to ptr[Node]:
             return 0
@@ -942,12 +942,16 @@ struct TypeChecker:
         // field of this name.
         var sym7 as ptr[Symbol] = (deref (deref self).sema).lookup_symbol(c_n7)
         var found7 as bool = False
+        var class_decl7 as ptr[Node] = None to ptr[Node]
         var depth7 as i64 = 0
         while sym7 != None to ptr[Symbol] and not found7 and depth7 < 16 to i64:
             let decl7 as ptr[Node] = (deref sym7).decl_node
             if decl7 == None to ptr[Node] or (node_kind(decl7) != NodeType.ClassDecl and node_kind(decl7) != NodeType.StructDecl):
                 sym7 = None to ptr[Symbol]
             else:
+                if depth7 == 0 to i64:
+                    // the CURRENT class — implicit fields register here
+                    class_decl7 = decl7
                 let decls7 as List[ptr[Node]] = node_declarations(decl7)
                 var di7 as i64 = 0
                 while di7 < decls7.length():
@@ -966,20 +970,28 @@ struct TypeChecker:
                     sym7 = None to ptr[Symbol]
             depth7 = depth7 + 1
         if not found7:
-            let ub7 as StringBuilder = StringBuilder.make()
-            ub7.append("field `" to cstr)
-            ub7.append(fld7.data to cstr)
-            ub7.append("` is not declared in class `" to cstr)
-            ub7.append(c_n7.data to cstr)
-            ub7.append("`" to cstr)
-            let d7 as ptr[Diagnostic] = (deref (deref self).sema).report_error_node("E0315" to cstr, ub7.to_string(), member)
-            if d7 != None to ptr[Diagnostic]:
-                d7.set_explanation(String.make("Assignments to self fields must name a declared field. Codegen's heuristic field table defaults unregistered fields to a String handle, so a differently typed store compiles to invalid IR." to cstr))
-                let hb7 as StringBuilder = StringBuilder.make()
-                hb7.append("Add `public var " to cstr)
-                hb7.append(fld7.data to cstr)
-                hb7.append(" as T` to the class body (or to a base class)." to cstr)
-                d7.add_help(hb7.to_string())
+            // #13: Python-parity implicit field creation — register the
+            // field on the class with the assigned value's inferred type
+            // (first assignment wins; later assignments typecheck against
+            // it). The synthetic FieldDecl is appended to the class decl's
+            // declarations list so codegen's Pass 1 builds it into the
+            // struct layout — resolve_field_type prefers the node's
+            // inferred type, so no annotation is needed.
+            let v_t13 as ptr[Type] = node_inferred_type(value_node)
+            if v_t13 == None to ptr[Type] or class_decl7 == None to ptr[Node]:
+                return 1
+            let n13 as ptr[Node] = make_node(NodeType.FieldDecl, node_span(member))
+            let data13 as ptr[FieldDeclData] = make[FieldDeclData](1 to usize) to ptr[FieldDeclData]
+            (deref data13).name = fld7
+            let lst13 as List[Option[ptr[TypeAnnotation]]] = List[Option[ptr[TypeAnnotation]]]()
+            lst13.append(Empty)
+            let lst_p13 as ptr[List[Option[ptr[TypeAnnotation]]]] = make[List[Option[ptr[TypeAnnotation]]]](1 to usize) to ptr[List[Option[ptr[TypeAnnotation]]]]
+            (deref lst_p13) = lst13
+            (deref data13).type_annots = lst_p13
+            (deref n13).data = data13 to ptr[u8]
+            set_node_inferred_type(n13, v_t13)
+            let decls13 as List[ptr[Node]] = node_declarations(class_decl7)
+            decls13.append(n13)
             return 1
         return 0
 
@@ -2013,12 +2025,6 @@ struct TypeChecker:
                 // outside REPL sessions).
                 if node_kind(left) == NodeType.Identifier:
                     let _rw as i32 = (deref (deref self).sema).repl_maybe_rewrite(left)
-                // Issue #7: assignment to an undeclared self field inside a
-                // class method compiles the field as a String handle by
-                // default — a differently typed store emits invalid IR
-                // silently. Fail loudly with an actionable diagnostic.
-                if node_kind(left) == NodeType.MemberExpr:
-                    let _f7 as i32 = self.check_self_field_declared(left)
                 let left_t as ptr[Type] = self.typecheck_node(left)
                 if left_t != None to ptr[Type]:
                     // #19: same guard as the VarDecl init path — an Any-typed
@@ -2028,6 +2034,12 @@ struct TypeChecker:
                     if node_kind(right) == NodeType.NumberLiteral and (deref left_t).kind != TypeKind.Any:
                         set_node_inferred_type(right, left_t)
                 let right_t as ptr[Type] = self.typecheck_node(right)
+                // #13: implicit field creation — self.X = v with X undeclared
+                // registers X on the class with v's type (after right is
+                // typechecked, so the field's inferred type is known).
+                // Replaces the #7 E0315 diagnostic (Python parity).
+                if node_kind(left) == NodeType.MemberExpr:
+                    let _f13 as i32 = self.register_implicit_self_field(left, right)
                 ret_type = left_t
             elif strcmp(node_op(node).data to cstr, "is" to cstr) == 0:
                 let _left_t as ptr[Type] = self.typecheck_node(left)
