@@ -7694,6 +7694,171 @@ struct LLVMCodegen:
             result_type = String.make("i1" to cstr)
         elif is_arith:
             result_type = operand_type
+        // #20: aggregate equality — icmp is invalid on struct operands
+        // (String == String emitted `icmp eq { ptr, i64, i64 }`; the dead
+        // Tuple.count instantiation emitted `icmp eq %T` over a user
+        // struct). The string-family shape compares CONTENTS (len equal +
+        // memcmp of the data — pointer-identity compare would be wrong for
+        // equal-content strings); other aggregates memcmp over the struct
+        // bytes. != is the negation of the equality result.
+        let is_agg20 as bool = (deref operand_type.data) == 123 to u8
+        if not is_agg20:
+            // named aggregates: struct/class/union-typed operands (a generic
+            // instantiation's element type arrives as %Name)
+            let lt20 as ptr[Type] = node_inferred_type(left)
+            if lt20 != None to ptr[Type]:
+                let k20 as TypeKind = (deref lt20).kind
+                if k20 == TypeKind.Struct or k20 == TypeKind.Class or k20 == TypeKind.Union:
+                    is_agg20 = True
+            let rt20 as ptr[Type] = node_inferred_type(right)
+            if rt20 != None to ptr[Type]:
+                let k20 as TypeKind = (deref rt20).kind
+                if k20 == TypeKind.Struct or k20 == TypeKind.Class or k20 == TypeKind.Union:
+                    is_agg20 = True
+        if is_agg20:
+            let is_ne20 as bool = strcmp(op.data to cstr, "!=" to cstr) == 0
+            let cmp20 as ptr[u8] = self.fresh_temp()
+            if strcmp(operand_type.data to cstr, "{ ptr, i64, i64 }" to cstr) == 0 or strcmp(operand_type.data to cstr, "{ ptr, i32, i32 }" to cstr) == 0:
+                let len_t20 as cstr = "i64" to cstr
+                if strcmp(operand_type.data to cstr, "{ ptr, i32, i32 }" to cstr) == 0:
+                    len_t20 = "i32" to cstr
+                let a_d20 as ptr[u8] = self.fresh_temp()
+                append_cstr(ref (deref self).main_out, "  ")
+                append_cstr(ref (deref self).main_out, a_d20 to cstr)
+                append_cstr(ref (deref self).main_out, " = extractvalue ")
+                append_str(ref (deref self).main_out, operand_type)
+                append_cstr(ref (deref self).main_out, " ")
+                append_cstr(ref (deref self).main_out, left_reg to cstr)
+                append_cstr(ref (deref self).main_out, ", 0\n")
+                let a_l20 as ptr[u8] = self.fresh_temp()
+                append_cstr(ref (deref self).main_out, "  ")
+                append_cstr(ref (deref self).main_out, a_l20 to cstr)
+                append_cstr(ref (deref self).main_out, " = extractvalue ")
+                append_str(ref (deref self).main_out, operand_type)
+                append_cstr(ref (deref self).main_out, " ")
+                append_cstr(ref (deref self).main_out, left_reg to cstr)
+                append_cstr(ref (deref self).main_out, ", 1\n")
+                let b_d20 as ptr[u8] = self.fresh_temp()
+                append_cstr(ref (deref self).main_out, "  ")
+                append_cstr(ref (deref self).main_out, b_d20 to cstr)
+                append_cstr(ref (deref self).main_out, " = extractvalue ")
+                append_str(ref (deref self).main_out, operand_type)
+                append_cstr(ref (deref self).main_out, " ")
+                append_cstr(ref (deref self).main_out, right_reg to cstr)
+                append_cstr(ref (deref self).main_out, ", 0\n")
+                let b_l20 as ptr[u8] = self.fresh_temp()
+                append_cstr(ref (deref self).main_out, "  ")
+                append_cstr(ref (deref self).main_out, b_l20 to cstr)
+                append_cstr(ref (deref self).main_out, " = extractvalue ")
+                append_str(ref (deref self).main_out, operand_type)
+                append_cstr(ref (deref self).main_out, " ")
+                append_cstr(ref (deref self).main_out, right_reg to cstr)
+                append_cstr(ref (deref self).main_out, ", 1\n")
+                let m_l20 as ptr[u8] = a_l20
+                if strcmp(len_t20.data to cstr, "i32" to cstr) == 0:
+                    let z20 as ptr[u8] = self.fresh_temp()
+                    append_cstr(ref (deref self).main_out, "  ")
+                    append_cstr(ref (deref self).main_out, z20 to cstr)
+                    append_cstr(ref (deref self).main_out, " = zext i32 ")
+                    append_cstr(ref (deref self).main_out, a_l20 to cstr)
+                    append_cstr(ref (deref self).main_out, " to i64\n")
+                    m_l20 = z20
+                let m20 as ptr[u8] = self.fresh_temp()
+                append_cstr(ref (deref self).main_out, "  ")
+                append_cstr(ref (deref self).main_out, m20 to cstr)
+                append_cstr(ref (deref self).main_out, " = call i32 @memcmp(ptr ")
+                append_cstr(ref (deref self).main_out, a_d20 to cstr)
+                append_cstr(ref (deref self).main_out, ", ptr ")
+                append_cstr(ref (deref self).main_out, b_d20 to cstr)
+                append_cstr(ref (deref self).main_out, ", i64 ")
+                append_cstr(ref (deref self).main_out, m_l20 to cstr)
+                append_cstr(ref (deref self).main_out, ")\n")
+                let e20 as ptr[u8] = self.fresh_temp()
+                append_cstr(ref (deref self).main_out, "  ")
+                append_cstr(ref (deref self).main_out, e20 to cstr)
+                append_cstr(ref (deref self).main_out, " = icmp eq i32 ")
+                append_cstr(ref (deref self).main_out, m20 to cstr)
+                append_cstr(ref (deref self).main_out, ", 0\n")
+                let l20 as ptr[u8] = self.fresh_temp()
+                append_cstr(ref (deref self).main_out, "  ")
+                append_cstr(ref (deref self).main_out, l20 to cstr)
+                append_cstr(ref (deref self).main_out, " = icmp eq ")
+                append_cstr(ref (deref self).main_out, len_t20)
+                append_cstr(ref (deref self).main_out, " ")
+                append_cstr(ref (deref self).main_out, a_l20 to cstr)
+                append_cstr(ref (deref self).main_out, ", ")
+                append_cstr(ref (deref self).main_out, b_l20 to cstr)
+                append_cstr(ref (deref self).main_out, "\n")
+                append_cstr(ref (deref self).main_out, "  ")
+                append_cstr(ref (deref self).main_out, cmp20 to cstr)
+                append_cstr(ref (deref self).main_out, " = and i1 ")
+                append_cstr(ref (deref self).main_out, l20 to cstr)
+                append_cstr(ref (deref self).main_out, ", ")
+                append_cstr(ref (deref self).main_out, e20 to cstr)
+                append_cstr(ref (deref self).main_out, "\n")
+            else:
+                let a_p20 as ptr[u8] = self.fresh_temp()
+                append_cstr(ref (deref self).main_out, "  ")
+                append_cstr(ref (deref self).main_out, a_p20 to cstr)
+                append_cstr(ref (deref self).main_out, " = alloca ")
+                append_str(ref (deref self).main_out, operand_type)
+                append_cstr(ref (deref self).main_out, "\n")
+                append_cstr(ref (deref self).main_out, "  store ")
+                append_str(ref (deref self).main_out, operand_type)
+                append_cstr(ref (deref self).main_out, " ")
+                append_cstr(ref (deref self).main_out, left_reg to cstr)
+                append_cstr(ref (deref self).main_out, ", ptr ")
+                append_cstr(ref (deref self).main_out, a_p20 to cstr)
+                append_cstr(ref (deref self).main_out, "\n")
+                let b_p20 as ptr[u8] = self.fresh_temp()
+                append_cstr(ref (deref self).main_out, "  ")
+                append_cstr(ref (deref self).main_out, b_p20 to cstr)
+                append_cstr(ref (deref self).main_out, " = alloca ")
+                append_str(ref (deref self).main_out, operand_type)
+                append_cstr(ref (deref self).main_out, "\n")
+                append_cstr(ref (deref self).main_out, "  store ")
+                append_str(ref (deref self).main_out, operand_type)
+                append_cstr(ref (deref self).main_out, " ")
+                append_cstr(ref (deref self).main_out, right_reg to cstr)
+                append_cstr(ref (deref self).main_out, ", ptr ")
+                append_cstr(ref (deref self).main_out, b_p20 to cstr)
+                append_cstr(ref (deref self).main_out, "\n")
+                var sz20 as i64 = self.llvm_type_byte_size(operand_type)
+                if not ((deref operand_type.data) == 123 to u8):
+                    // named struct (%Name): the size comes from the
+                    // struct_sizes registry, not the literal shape
+                    sz20 = self.resolve_struct_size(operand_type)
+                let sz_buf20 as ptr[u8] = make[u8](32 to usize) to ptr[u8]
+                let _sz20 as i32 = sprintf(sz_buf20, "%lld" to cstr, sz20)
+                let m20 as ptr[u8] = self.fresh_temp()
+                append_cstr(ref (deref self).main_out, "  ")
+                append_cstr(ref (deref self).main_out, m20 to cstr)
+                append_cstr(ref (deref self).main_out, " = call i32 @memcmp(ptr ")
+                append_cstr(ref (deref self).main_out, a_p20 to cstr)
+                append_cstr(ref (deref self).main_out, ", ptr ")
+                append_cstr(ref (deref self).main_out, b_p20 to cstr)
+                append_cstr(ref (deref self).main_out, ", i64 ")
+                append_cstr(ref (deref self).main_out, sz_buf20 to cstr)
+                append_cstr(ref (deref self).main_out, ")\n")
+                free(sz_buf20 to ptr)
+                append_cstr(ref (deref self).main_out, "  ")
+                append_cstr(ref (deref self).main_out, cmp20 to cstr)
+                if is_ne20:
+                    append_cstr(ref (deref self).main_out, " = icmp ne i32 ")
+                else:
+                    append_cstr(ref (deref self).main_out, " = icmp eq i32 ")
+                append_cstr(ref (deref self).main_out, m20 to cstr)
+                append_cstr(ref (deref self).main_out, ", 0\n")
+            if is_ne20:
+                let x20 as ptr[u8] = self.fresh_temp()
+                append_cstr(ref (deref self).main_out, "  ")
+                append_cstr(ref (deref self).main_out, x20 to cstr)
+                append_cstr(ref (deref self).main_out, " = xor i1 ")
+                append_cstr(ref (deref self).main_out, cmp20 to cstr)
+                append_cstr(ref (deref self).main_out, ", true\n")
+                cmp20 = x20
+            (deref self).expr_types[node to usize] = String.make("i1" to cstr)
+            return cmp20
         var real_left as ptr[u8] = left_reg
         var real_right as ptr[u8] = right_reg
         if strcmp(operand_type.data to cstr, "ptr" to cstr) == 0:
