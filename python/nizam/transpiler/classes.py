@@ -70,7 +70,7 @@ class ClassTransformer:
                     self.methods.append(item)
                     m_params = []
                     for arg in item.args.args:
-                        arg_type = self.type_env.resolve_annotation(arg.annotation) if arg.annotation else "i64"
+                        arg_type = self.type_env.resolve_annotation(arg.annotation) if arg.annotation else "Any"  # #12: untyped = dynamic -> native Mantiq Any (RTTI fat), not i64/PyObject
                         m_params.append((arg.arg, arg_type))
                     m_ret_type = self.type_env.resolve_annotation(item.returns) if item.returns else "void"
                     self.type_env.register_function(item.name, m_params, m_ret_type)

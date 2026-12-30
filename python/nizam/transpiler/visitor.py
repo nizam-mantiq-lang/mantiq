@@ -252,20 +252,20 @@ class NizamTranspilerVisitor(ast.NodeVisitor):
         if self.needs_pybuiltins:
             headers.append(
                 "// ── Python builtin shims (transpiler prelude) ────────────────\n"
-                "// Placeholder implementations — #12 tracks the real ones\n"
-                "// (isinstance needs RTTI type-name checks, hash a generic value\n"
-                "// hash; both need compiler/runtime support). They keep transpiled\n"
-                "// modules COMPILING.\n"
-                "fn __py_isinstance(v as PyObject, type_names as cstr) as bool:\n"
+                "// NATIVE Mantiq placeholder implementations — #12 tracks the real\n"
+                "// RTTI-backed ones (isinstance: RTTI type-name check; hash: a\n"
+                "// generic value hash — both need compiler/runtime support). These\n"
+                "// take Mantiq Any, never CPython objects; nothing here links Python.\n"
+                "fn __py_isinstance(v as Any, type_names as cstr) as bool:\n"
                 "    return False\n\n"
-                "fn __py_hash(v as PyObject) as i64:\n"
+                "fn __py_hash(v as Any) as i64:\n"
                 "    return 0 to i64\n\n"
-                "fn __py_sorted(v as PyObject) as PyObject:\n"
+                "fn __py_sorted(v as Any) as Any:\n"
                 "    return v\n\n"
-                "fn __py_tuple(v as PyObject) as PyObject:\n"
+                "fn __py_tuple(v as Any) as Any:\n"
                 "    return v\n\n"
-                "fn __py_set_empty() as PyObject:\n"
-                "    return None to PyObject\n"
+                "fn __py_set_empty() as Any:\n"
+                "    return None to Any\n"
             )
 
         # Foreign Interop declarations
@@ -300,7 +300,7 @@ class NizamTranspilerVisitor(ast.NodeVisitor):
     def _pre_register_function(self, node: ast.FunctionDef):
         params = []
         for arg in node.args.args:
-            arg_type = self.type_env.resolve_annotation(arg.annotation) if arg.annotation else "PyObject"  # #12: untyped = dynamic -> PyObject, not i64
+            arg_type = self.type_env.resolve_annotation(arg.annotation) if arg.annotation else "Any"  # #12: untyped = dynamic -> native Mantiq Any (RTTI fat), not i64/PyObject
             params.append((arg.arg, arg_type))
         ret_type = self.type_env.resolve_annotation(node.returns) if node.returns else "void"
         self.type_env.register_function(node.name, params, ret_type)
@@ -449,7 +449,7 @@ class NizamTranspilerVisitor(ast.NodeVisitor):
                 self.declared_variables.add("self")
                 params_strs.append(f"self as ptr[{self.current_class}]")
             else:
-                arg_type = self.type_env.resolve_annotation(arg.annotation) if arg.annotation else "PyObject"  # #12: untyped = dynamic -> PyObject, not i64
+                arg_type = self.type_env.resolve_annotation(arg.annotation) if arg.annotation else "Any"  # #12: untyped = dynamic -> native Mantiq Any (RTTI fat), not i64/PyObject
                 self.type_env.define(arg.arg, arg_type)
                 self.declared_variables.add(arg.arg)
                 if arg.arg == "self":

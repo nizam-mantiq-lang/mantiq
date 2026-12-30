@@ -21,9 +21,9 @@ PRIMITIVE_TYPE_MAP: Dict[str, str] = {
     "bytes": "List[u8]",
     "None": "void",
     "NoneType": "void",
-    "Any": "PyObject",
-    "object": "PyObject",
-    "PyObject": "PyObject",
+    "Any": "Any",          # native Mantiq Any (fat {ptr,ptr} + RTTI) — NOT PyObject (CPython handle); the transpile goal is native Mantiq, no libpython
+    "object": "Any",
+    "PyObject": "PyObject",  # explicit PyObject annotations stay explicit
     "cstr": "cstr",
     "ptr": "ptr",
     "void": "void",
@@ -119,7 +119,7 @@ class TypeEnvironment:
 
             if container_name == "Optional" or (base in ("Union", "typing.Union") and "void" in type_args):
                 real_types = [t for t in type_args if t != "void"]
-                inner = real_types[0] if real_types else "PyObject"
+                inner = real_types[0] if real_types else "Any"
                 return f"Option[{inner}]"
 
             if container_name in ("List", "Dict", "Set"):
@@ -146,7 +146,7 @@ class TypeEnvironment:
         if isinstance(node, ast.Attribute):
             return PRIMITIVE_TYPE_MAP.get(node.attr, node.attr)
 
-        return "PyObject"
+        return "Any"
 
     # ── Expression Type Inference ───────────────────────────────────────
     def infer_expression_type(self, node: ast.AST) -> str:
@@ -167,7 +167,7 @@ class TypeEnvironment:
             val = self.lookup(node.id)
             if val:
                 return val
-            return "PyObject"
+            return "Any"
 
         if isinstance(node, ast.BinOp):
             left_t = self.infer_expression_type(node.left)
