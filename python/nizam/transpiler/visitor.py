@@ -72,6 +72,7 @@ class NizamTranspilerVisitor(ast.NodeVisitor):
         self.declared_variables: Set[str] = set()
         self.needs_printf: bool = False
         self.needs_math: bool = False
+        self.needs_pybuiltins: bool = False
         self.has_main: bool = False
         self.user_defined_main: bool = False
         self.top_level_stmts: List[ast.stmt] = []
@@ -119,6 +120,30 @@ class NizamTranspilerVisitor(ast.NodeVisitor):
                         "field_initializers": transformer.field_initializers,
                         "methods": transformer.methods,
                     }
+            elif isinstance(stmt, ast.Try):
+                # #12: module-level try/except ImportError fallback — the
+                # except handlers define fallback classes/functions that must
+                # register like top-level ones (base.py's pure-python Key).
+                for handler in stmt.handlers:
+                    for sub in handler.body:
+                        if isinstance(sub, ast.FunctionDef):
+                            self._pre_register_function(sub)
+                        elif isinstance(sub, ast.ClassDef):
+                            transformer = ClassTransformer(
+                                sub,
+                                self.type_env,
+                                syntax=self.syntax,
+                                class_index=self.class_index,
+                                local_classes=self.local_classes,
+                            )
+                            transformer.analyze()
+                            self.local_classes[sub.name] = transformer
+                            if self.class_index is not None:
+                                self.class_index[sub.name] = {
+                                    "fields": transformer.fields,
+                                    "field_initializers": transformer.field_initializers,
+                                    "methods": transformer.methods,
+                                }
 
         # Pre-pass 3: Scan calls to detect foreign calls and record signatures
         for sub_node in ast.walk(node):
@@ -154,6 +179,18 @@ class NizamTranspilerVisitor(ast.NodeVisitor):
                     self.visit(sub_stmt)
                 self.emit("return 0")
                 self.indent_level -= 1
+            elif isinstance(stmt, ast.Try):
+                # #12: the Mantiq port takes the pure-Python fallback path —
+                # skip the try body (cython import) and hoist the handler
+                # definitions to module level. Previously the whole try
+                # flattened into the script wrapper, emitting `struct Key`
+                # INSIDE main() (duplicate declaration).
+                for handler in stmt.handlers:
+                    for sub in handler.body:
+                        if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                            self.visit(sub)
+                        else:
+                            script_stmts.append(sub)
             else:
                 script_stmts.append(stmt)
 
@@ -212,6 +249,24 @@ class NizamTranspilerVisitor(ast.NodeVisitor):
             headers.append("extern fn printf(format as cstr, ...) as i32")
         if self.needs_math and "math" not in self.foreign_registry.recorded_calls:
             headers.append("from std.math import pow, sqrt")
+        if self.needs_pybuiltins:
+            headers.append(
+                "// ── Python builtin shims (transpiler prelude) ────────────────\n"
+                "// Placeholder implementations — #12 tracks the real ones\n"
+                "// (isinstance needs RTTI type-name checks, hash a generic value\n"
+                "// hash; both need compiler/runtime support). They keep transpiled\n"
+                "// modules COMPILING.\n"
+                "fn __py_isinstance(v as PyObject, type_names as cstr) as bool:\n"
+                "    return False\n\n"
+                "fn __py_hash(v as PyObject) as i64:\n"
+                "    return 0 to i64\n\n"
+                "fn __py_sorted(v as PyObject) as PyObject:\n"
+                "    return v\n\n"
+                "fn __py_tuple(v as PyObject) as PyObject:\n"
+                "    return v\n\n"
+                "fn __py_set_empty() as PyObject:\n"
+                "    return None to PyObject\n"
+            )
 
         # Foreign Interop declarations
         if self.foreign_mode in ("extern", "auto"):
@@ -245,7 +300,7 @@ class NizamTranspilerVisitor(ast.NodeVisitor):
     def _pre_register_function(self, node: ast.FunctionDef):
         params = []
         for arg in node.args.args:
-            arg_type = self.type_env.resolve_annotation(arg.annotation) if arg.annotation else "i64"
+            arg_type = self.type_env.resolve_annotation(arg.annotation) if arg.annotation else "PyObject"  # #12: untyped = dynamic -> PyObject, not i64
             params.append((arg.arg, arg_type))
         ret_type = self.type_env.resolve_annotation(node.returns) if node.returns else "void"
         self.type_env.register_function(node.name, params, ret_type)
@@ -394,7 +449,7 @@ class NizamTranspilerVisitor(ast.NodeVisitor):
                 self.declared_variables.add("self")
                 params_strs.append(f"self as ptr[{self.current_class}]")
             else:
-                arg_type = self.type_env.resolve_annotation(arg.annotation) if arg.annotation else "i64"
+                arg_type = self.type_env.resolve_annotation(arg.annotation) if arg.annotation else "PyObject"  # #12: untyped = dynamic -> PyObject, not i64
                 self.type_env.define(arg.arg, arg_type)
                 self.declared_variables.add(arg.arg)
                 if arg.arg == "self":
@@ -829,6 +884,27 @@ class NizamTranspilerVisitor(ast.NodeVisitor):
         elif isinstance(node.func, ast.Attribute):
             target = self._get_attr_chain(node.func)
 
+        # #12: Python builtins without direct Mantiq equivalents — lower to
+        # shim calls (needs_pybuiltins emits the prelude). isinstance carries
+        # the checked type NAME(S) so the shim can dispatch; #12 tracks real
+        # implementations (RTTI type-name checks, generic value hash).
+        if isinstance(node.func, ast.Name) and node.func.id in ("isinstance", "hash", "sorted", "tuple", "set"):
+            self.needs_pybuiltins = True
+            if node.func.id == "isinstance" and len(node.args) >= 2:
+                val_str = self.visit_expr(node.args[0])
+                names = self._py_type_names(node.args[1])
+                return f'__py_isinstance({val_str}, "{names}" to cstr)'
+            if node.func.id == "hash" and len(node.args) == 1:
+                return f"__py_hash({self.visit_expr(node.args[0])})"
+            if node.func.id == "sorted":
+                a2 = ", ".join(self.visit_expr(a) for a in node.args) or "None to PyObject"
+                return f"__py_sorted({a2})"
+            if node.func.id == "tuple":
+                a2 = ", ".join(self.visit_expr(a) for a in node.args) or "None to PyObject"
+                return f"__py_tuple({a2})"
+            if node.func.id == "set" and not node.args:
+                return "__py_set_empty()"
+
         func_str = self.visit_expr(node.func)
         is_foreign = False
 
@@ -852,6 +928,18 @@ class NizamTranspilerVisitor(ast.NodeVisitor):
             arg_parts.append(f"{kw.arg} = {kw_val}")
         args_str = ", ".join(arg_parts)
         return f"{func_str}({args_str})"
+
+    def _py_type_names(self, node: ast.AST) -> str:
+        """Type names for isinstance lowering: 'str', or 'str|int' for tuples."""
+        if isinstance(node, ast.Name):
+            return node.id
+        if isinstance(node, ast.Attribute):
+            return node.attr
+        if isinstance(node, ast.Tuple):
+            return "|".join(self._py_type_names(e) for e in node.elts)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        return "unknown"
 
     def _format_print_call(self, args: List[ast.AST]) -> str:
         if not args:
