@@ -17,6 +17,7 @@ from typecheck import TypeChecker
 extern fn printf(format as cstr, ...) as i32
 extern fn exit(code as i32)
 extern fn strcmp(s1 as cstr, s2 as cstr) as i32
+extern fn __mantiq_has_method(tname as cstr, mname as cstr) as i32
 
 
 // ── Helpers for Semantic Diagnostic Verification (issue #7 tests) ───────────
@@ -339,6 +340,25 @@ fn test_inherited_method_calls():
     return True
 
 
+// ── Section 11: #24 RTTI dynamic-dispatch method lookup ─────────────────────
+// The dispatch registry (__disp_tnames/mnames/vtables) + __mantiq_has_method
+// resolve method names at runtime over each class's __mnames sentinel table --
+// native name resolution, no CPython. Regression: find a real method, reject a
+// missing method, reject an unknown class.
+class DispatchTarget:
+    fn to_tuple(self as ptr[DispatchTarget]) as String:
+        return "tuple"
+
+
+fn test_rtti_dynamic_dispatch():
+    printf("[TEST] Testing #24 RTTI dynamic-dispatch lookup...\n" to cstr)
+    assert_true(__mantiq_has_method("DispatchTarget" to cstr, "to_tuple" to cstr) == 1 to i32, "has_method finds a real method" to cstr)
+    assert_true(__mantiq_has_method("DispatchTarget" to cstr, "no_such_method" to cstr) == 0 to i32, "has_method rejects a missing method" to cstr)
+    assert_true(__mantiq_has_method("NoSuchClass" to cstr, "to_tuple" to cstr) == 0 to i32, "has_method rejects an unknown class" to cstr)
+    printf("  [PASS] #24 RTTI dispatch: __mantiq_has_method resolves names natively.\n" to cstr)
+    return True
+
+
 // ── Main Entry ───────────────────────────────────────────────────────────────
 fn main() -> i32:
     printf("============================================================\n" to cstr)
@@ -356,8 +376,9 @@ fn main() -> i32:
     let t8 as bool = test_cls_member_diagnostic()
     let t9 as bool = test_ctor_calls_init()
     let t10 as bool = test_inherited_method_calls()
+    let t11 as bool = test_rtti_dynamic_dispatch()
 
-    if t1 and t2 and t3 and t4 and t5 and t6 and t7 and t8 and t9 and t10:
+    if t1 and t2 and t3 and t4 and t5 and t6 and t7 and t8 and t9 and t10 and t11:
         printf("============================================================\n" to cstr)
         printf("All Mantiq OOP regression tests PASSED!\n" to cstr)
         printf("============================================================\n" to cstr)

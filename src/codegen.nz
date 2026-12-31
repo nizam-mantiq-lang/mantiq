@@ -1434,12 +1434,24 @@ struct LLVMCodegen:
     // instances (no init_cg / no bridge) must not touch the builtin Dict.
     public var needs_drop_types as Dict[String, bool]
     public var needs_drop_registry_active as bool
+    // #24 RTTI dynamic dispatch: emit_class_methods registers every
+    // class-with-methods here (parallel ptr arrays: type-name -> method-name
+    // table -> vtable). emit_dispatch_registry turns them into @__disp_* +
+    // the __mantiq_has_method / __mantiq_find_method lookup pair.
+    public var disp_tn as StringBuilder
+    public var disp_mn as StringBuilder
+    public var disp_vt as StringBuilder
+    public var disp_count as i64
 
     public fn init_cg(self as ptr[LLVMCodegen]):
         (deref self).type_out = StringBuilder.make_with_capacity(262144 to usize)
         (deref self).outlined_out = StringBuilder.make_with_capacity(65536 to usize)
         (deref self).metadata_out = StringBuilder.make_with_capacity(65536 to usize)
         (deref self).main_out = StringBuilder.make_with_capacity(1048576 to usize)
+        (deref self).disp_tn = StringBuilder.make()
+        (deref self).disp_mn = StringBuilder.make()
+        (deref self).disp_vt = StringBuilder.make()
+        (deref self).disp_count = 0 to i64
         (deref self).temp_counter = 1
         (deref self).label_counter = 1
         (deref self).string_counter = 1
@@ -2379,6 +2391,54 @@ struct LLVMCodegen:
     // already define a symbol (e.g. via imported std.mem), its C body is
     // emitted here as plain IR so runtime.c is no longer a link-time
     // dependency for this scope. Bodies mirror runtime.c exactly.
+    public fn emit_dispatch_registry(self as ptr[LLVMCodegen], out as ptr[StringBuilder]):
+        if (deref self).disp_count == 0 to i64:
+            return
+        let k as i64 = (deref self).disp_count
+        let kbuf as ptr[u8] = make[u8](32 to usize) to ptr[u8]
+        let _dk as i32 = sprintf(kbuf, "%lld" to cstr, k)
+        let kstr as String = String.make(kbuf to cstr)
+        free(kbuf to ptr)
+        let dh1 as ptr[u8] = make[u8](96 to usize) to ptr[u8]
+        let _dh1 as i32 = sprintf(dh1, "@__disp_tnames = constant [%lld x ptr] [" to cstr, k)
+        append_cstr(out, dh1 to cstr)
+        free(dh1 to ptr)
+        append_str(out, (deref self).disp_tn.to_string())
+        append_cstr(out, "]\n" to cstr)
+        let dh2 as ptr[u8] = make[u8](96 to usize) to ptr[u8]
+        let _dh2 as i32 = sprintf(dh2, "@__disp_mnames = constant [%lld x ptr] [" to cstr, k)
+        append_cstr(out, dh2 to cstr)
+        free(dh2 to ptr)
+        append_str(out, (deref self).disp_mn.to_string())
+        append_cstr(out, "]\n" to cstr)
+        let dh3 as ptr[u8] = make[u8](96 to usize) to ptr[u8]
+        let _dh3 as i32 = sprintf(dh3, "@__disp_vtables = constant [%lld x ptr] [" to cstr, k)
+        append_cstr(out, dh3 to cstr)
+        free(dh3 to ptr)
+        append_str(out, (deref self).disp_vt.to_string())
+        append_cstr(out, "]\n\n" to cstr)
+        // freestanding string-compare for the lookup. Unique name on purpose:
+        // the rt glue's @strcmp is std.path-gated (not always emitted), so the
+        // dispatch pair carries its own byte-loop compare — stays libc-free and
+        // can never collide with a program-defined or rt-glue strcmp.
+        append_cstr(out, "define i32 @__mantiq_strcmp(ptr %a, ptr %b) {\nentry:\n  br label %l\nl:\n  %i = phi i64 [ 0, %entry ], [ %in, %nx ]\n  %pa = getelementptr i8, ptr %a, i64 %i\n  %pb = getelementptr i8, ptr %b, i64 %i\n  %ca = load i8, ptr %pa\n  %cb = load i8, ptr %pb\n  %eq = icmp eq i8 %ca, %cb\n  br i1 %eq, label %chk, label %df\nchk:\n  %z = icmp eq i8 %ca, 0\n  br i1 %z, label %d0, label %nx\nnx:\n  %in = add i64 %i, 1\n  br label %l\ndf:\n  %ua = zext i8 %ca to i32\n  %ub = zext i8 %cb to i32\n  %d = sub i32 %ua, %ub\n  ret i32 %d\nd0:\n  ret i32 0\n}\n\n" to cstr)
+        append_cstr(out, "define i32 @__mantiq_has_method(ptr %tname, ptr %mname) {\nentry:\n  br label %tl\ntl:\n  %ti = phi i64 [ 0, %entry ], [ %tin, %tn ]\n  %tcond = icmp ult i64 %ti, " to cstr)
+        append_str(out, kstr)
+        append_cstr(out, "\n  br i1 %tcond, label %tb, label %nf\ntb:\n  %tgep = getelementptr [" to cstr)
+        append_str(out, kstr)
+        append_cstr(out, " x ptr], ptr @__disp_tnames, i64 0, i64 %ti\n  %tstored = load ptr, ptr %tgep\n  %tcmp = call i32 @__mantiq_strcmp(ptr %tstored, ptr %tname)\n  %tis = icmp eq i32 %tcmp, 0\n  br i1 %tis, label %mi, label %tn\ntn:\n  %tin = add i64 %ti, 1\n  br label %tl\nmi:\n  %mngep = getelementptr [" to cstr)
+        append_str(out, kstr)
+        append_cstr(out, " x ptr], ptr @__disp_mnames, i64 0, i64 %ti\n  %mnames = load ptr, ptr %mngep\n  br label %ml\nml:\n  %mj = phi i64 [ 0, %mi ], [ %mjn, %mn ]\n  %mgep = getelementptr ptr, ptr %mnames, i64 %mj\n  %ment = load ptr, ptr %mgep\n  %mnull = icmp eq ptr %ment, null\n  br i1 %mnull, label %nf, label %mc\nmc:\n  %mcmp = call i32 @__mantiq_strcmp(ptr %ment, ptr %mname)\n  %mis = icmp eq i32 %mcmp, 0\n  br i1 %mis, label %fnd, label %mn\nmn:\n  %mjn = add i64 %mj, 1\n  br label %ml\nfnd:\n  ret i32 1\nnf:\n  ret i32 0\n}\n\n" to cstr)
+        append_cstr(out, "define ptr @__mantiq_find_method(ptr %tname, ptr %mname) {\nentry:\n  br label %tl2\ntl2:\n  %ti2 = phi i64 [ 0, %entry ], [ %tin2, %tn2 ]\n  %tcond2 = icmp ult i64 %ti2, " to cstr)
+        append_str(out, kstr)
+        append_cstr(out, "\n  br i1 %tcond2, label %tb2, label %nf2\ntb2:\n  %tgep2 = getelementptr [" to cstr)
+        append_str(out, kstr)
+        append_cstr(out, " x ptr], ptr @__disp_tnames, i64 0, i64 %ti2\n  %tstored2 = load ptr, ptr %tgep2\n  %tcmp2 = call i32 @__mantiq_strcmp(ptr %tstored2, ptr %tname)\n  %tis2 = icmp eq i32 %tcmp2, 0\n  br i1 %tis2, label %mi2, label %tn2\ntn2:\n  %tin2 = add i64 %ti2, 1\n  br label %tl2\nmi2:\n  %mngep2 = getelementptr [" to cstr)
+        append_str(out, kstr)
+        append_cstr(out, " x ptr], ptr @__disp_mnames, i64 0, i64 %ti2\n  %mnames2 = load ptr, ptr %mngep2\n  %vgep = getelementptr [" to cstr)
+        append_str(out, kstr)
+        append_cstr(out, " x ptr], ptr @__disp_vtables, i64 0, i64 %ti2\n  %vtable = load ptr, ptr %vgep\n  br label %ml2\nml2:\n  %mj2 = phi i64 [ 0, %mi2 ], [ %mjn2, %mn2 ]\n  %mgep2 = getelementptr ptr, ptr %mnames2, i64 %mj2\n  %ment2 = load ptr, ptr %mgep2\n  %mnull2 = icmp eq ptr %ment2, null\n  br i1 %mnull2, label %nf2, label %mc2\nmc2:\n  %mcmp2 = call i32 @__mantiq_strcmp(ptr %ment2, ptr %mname)\n  %mis2 = icmp eq i32 %mcmp2, 0\n  br i1 %mis2, label %fnd2, label %mn2\nmn2:\n  %mjn2 = add i64 %mj2, 1\n  br label %ml2\nfnd2:\n  %vgep3 = getelementptr ptr, ptr %vtable, i64 %mj2\n  %fn = load ptr, ptr %vgep3\n  ret ptr %fn\nnf2:\n  ret ptr null\n}\n\n" to cstr)
+
     public fn emit_rt_glue_bodies(self as ptr[LLVMCodegen], out as ptr[StringBuilder]):
         if (deref self).target.pointer_size != 8 to usize:
             // wasm32 (any 32-bit target): the 64-bit glue bodies below do
@@ -3423,6 +3483,10 @@ struct LLVMCodegen:
             (deref self).string_counter = 0 to i32
             (deref self).outlined_out = StringBuilder.make()
             (deref self).metadata_out = StringBuilder.make()
+            (deref self).disp_tn = StringBuilder.make()
+            (deref self).disp_mn = StringBuilder.make()
+            (deref self).disp_vt = StringBuilder.make()
+            (deref self).disp_count = 0 to i64
         set_dict_bool(ref (deref self).external_decls, String.make("malloc" to cstr), True)
         set_dict_bool(ref (deref self).external_decls, String.make("free" to cstr), True)
         set_dict_bool(ref (deref self).external_decls, String.make("mantiq_free" to cstr), True)
@@ -3759,6 +3823,9 @@ struct LLVMCodegen:
         // no longer a link-time dependency for this scope.
         if batch_stub_file.len == 0 to usize or strcmp(batch_stub_file.data to cstr, batch_entry_file.data to cstr) == 0:
             self.emit_rt_glue_bodies(ref out)
+            // #24: RTTI dynamic-dispatch registry + lookup pair (reuses the
+            // strcmp glue emitted above). No-op when no class has methods.
+            self.emit_dispatch_registry(ref out)
         let assembled as String = out.to_string()
         let filtered as String = __cg_filter_declares(assembled)
         return filtered
@@ -19573,6 +19640,7 @@ struct LLVMCodegen:
 
         var method_count as i64 = 0 to i64
         let vtable_entries as StringBuilder = StringBuilder.make()
+        let mnames_entries as StringBuilder = StringBuilder.make()
         var i as i64 = 0 to i64
         while i < count:
             let decl as ptr[Node] = get_node_decl(decls, i)
@@ -19584,6 +19652,26 @@ struct LLVMCodegen:
                 append_str(ref vtable_entries, name)
                 append_cstr(ref vtable_entries, "_" to cstr)
                 append_str(ref vtable_entries, m_nm)
+
+                // #24 step 1: method-NAME table. The vtable is positional,
+                // so dynamic dispatch (value.m() on Any) needs a name ->
+                // fn map per class. Emit the method-name string constant
+                // (@.mn_<C>_<m> holds just "m") plus a ptr entry for it.
+                let mn_full as ptr[u8] = make[u8](256 to usize) to ptr[u8]
+                let _ as i32 = sprintf(mn_full, ".mn_%s_%s" to cstr, name.data to cstr, m_nm.data to cstr)
+                let mn_sym as String = String.make(mn_full to cstr)
+                free(mn_full to ptr)
+                let mn_len as i64 = m_nm.len + 1 to i64
+                let mn_hdr as ptr[u8] = make[u8](192 to usize) to ptr[u8]
+                let _ as i32 = sprintf(mn_hdr, "@%s = private unnamed_addr constant [%lld x i8] c\"" to cstr, mn_sym.data to cstr, mn_len)
+                append_cstr(ref (deref self).type_out, mn_hdr to cstr)
+                free(mn_hdr to ptr)
+                append_cstr(ref (deref self).type_out, m_nm.data to cstr)
+                append_cstr(ref (deref self).type_out, "\\00\"\n" to cstr)
+                if method_count > 0 to i64:
+                    append_cstr(ref mnames_entries, ", " to cstr)
+                append_cstr(ref mnames_entries, "ptr @" to cstr)
+                append_str(ref mnames_entries, mn_sym)
 
                 let m_key as StringBuilder = StringBuilder.make()
                 append_str(ref m_key, name)
@@ -19601,7 +19689,30 @@ struct LLVMCodegen:
             free(vt_buf to ptr)
             append_str(ref (deref self).type_out, vtable_entries.to_string())
             append_cstr(ref (deref self).type_out, "]\n\n" to cstr)
+            // #24: the name table -- N entries + a null sentinel so the
+            // runtime lookup scans without knowing N. Index j matches
+            // __vtable_<C>[j] (the sentinel never matches a real name).
+            let mn_cnt as i64 = method_count + 1 to i64
+            let mn_hdr2 as ptr[u8] = make[u8](128 to usize) to ptr[u8]
+            let _ as i32 = sprintf(mn_hdr2, "@__mnames_%s = constant [%lld x ptr] [" to cstr, name.data to cstr, mn_cnt)
+            append_cstr(ref (deref self).type_out, mn_hdr2 to cstr)
+            free(mn_hdr2 to ptr)
+            append_str(ref (deref self).type_out, mnames_entries.to_string())
+            append_cstr(ref (deref self).type_out, ", ptr null]\n\n" to cstr)
+            // register this class in the dispatch registry (parallel arrays)
+            if (deref self).disp_count > 0 to i64:
+                append_cstr(ref (deref self).disp_tn, ", " to cstr)
+                append_cstr(ref (deref self).disp_mn, ", " to cstr)
+                append_cstr(ref (deref self).disp_vt, ", " to cstr)
+            append_cstr(ref (deref self).disp_tn, "ptr @.str.rtti_" to cstr)
+            append_str(ref (deref self).disp_tn, name)
+            append_cstr(ref (deref self).disp_mn, "ptr @__mnames_" to cstr)
+            append_str(ref (deref self).disp_mn, name)
+            append_cstr(ref (deref self).disp_vt, "ptr @__vtable_" to cstr)
+            append_str(ref (deref self).disp_vt, name)
+            (deref self).disp_count = (deref self).disp_count + 1 to i64
         vtable_entries.deinit()
+        mnames_entries.deinit()
 
         i = 0 to i64
         while i < count:
