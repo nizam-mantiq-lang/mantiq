@@ -10154,8 +10154,25 @@ struct LLVMCodegen:
                 p_lookup.deinit()
                 if (deref self).type_aliases.has(p_key_s):
                     expected_p_type = (deref self).type_aliases[p_key_s]
-            if strcmp(expected_p_type.data to cstr, "{ ptr, ptr }" to cstr) == 0 and strcmp(arg_type.data to cstr, "{ ptr, ptr }" to cstr) != 0:
-                arg_val = self.emit_box_to_any(arg_val, arg_type, arg_node)
+            // #23: an Any variable's slot IS the fat { ptr, ptr } already —
+            // re-boxing it inserts the fat struct into a ptr field (invalid
+            // IR) and attaches the wrong RTTI. node_inferred_type on the
+            // arg Identifier can resolve to the init's type instead of Any
+            // (the #19 literal-propagation guard leaves the init literal at
+            // its primitive type), so also consult var_types, which records
+            // the slot's real LLVM type.
+            var arg_is_any_slot as bool = strcmp(arg_type.data to cstr, "{ ptr, ptr }" to cstr) == 0
+            if not arg_is_any_slot and node_kind(arg_node) == NodeType.Identifier:
+                if (deref self).var_types.has(node_name(arg_node)):
+                    let avt23 as String = (deref self).var_types[node_name(arg_node)]
+                    if avt23.len > 0 to usize and strcmp(avt23.data to cstr, "{ ptr, ptr }" to cstr) == 0:
+                        arg_is_any_slot = True
+            if strcmp(expected_p_type.data to cstr, "{ ptr, ptr }" to cstr) == 0:
+                if not arg_is_any_slot:
+                    arg_val = self.emit_box_to_any(arg_val, arg_type, arg_node)
+                // Any slot: the arg already IS the fat { ptr, ptr } — pass it
+                // through (no re-box), but mark the type so the byval spill
+                // below passes the struct ADDRESS, not the fat as a raw ptr.
                 arg_type = String.make("{ ptr, ptr }" to cstr)
             // Method calls: the def site records param types under the
             // MANGLED name (StringBuilder_append#N, self = N 0), while the

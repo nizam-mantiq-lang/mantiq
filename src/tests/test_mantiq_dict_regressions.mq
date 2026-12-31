@@ -121,6 +121,32 @@ fn test_any_read_unbox():
         printf("  [PASS] Any-valued reads unbox.\n" to cstr)
     return
 
+// ── Section 5: Any pass-through + native isinstance (#23) ───────────────────
+// A boxed Any value passed to an Any parameter must pass through un-re-boxed
+// (the call-arg path used to insert the fat { ptr, ptr } into a ptr field —
+// invalid IR). And isinstance over Any is a NATIVE Mantiq RTTI type-name
+// check (no CPython): __mantiq_type_name reads the Any fat's RTTI descriptor.
+extern fn __mantiq_type_name(v as Any) as cstr
+extern fn strcmp(s1 as cstr, s2 as cstr) as i32
+
+fn __take_any(v as Any) as i32:
+    return 1 to i32
+
+fn __is_str(v as Any) as bool:
+    return strcmp(__mantiq_type_name(v), "String" to cstr) == 0 to i32
+
+fn test_any_pass_and_native_isinstance():
+    printf("[TEST] Any pass-through + native isinstance...\n" to cstr)
+    var n as Any = 7
+    var s as Any = "x"
+    assert_true(__take_any(n) == 1 to i32, "int Any passes to Any param" to cstr)
+    assert_true(__take_any(s) == 1 to i32, "String Any passes to Any param" to cstr)
+    assert_true(__is_str(s), "native isinstance: String Any" to cstr)
+    assert_true(not __is_str(n), "native isinstance: i64 Any is not String" to cstr)
+    if failures == 0 to i32:
+        printf("  [PASS] Any pass-through + native isinstance.\n" to cstr)
+    return
+
 // ── Main Entry ───────────────────────────────────────────────────────────────
 fn main() -> i32:
     printf("============================================================\n" to cstr)
@@ -132,6 +158,7 @@ fn main() -> i32:
     test_any_valued_dict_literal()
     test_any_write_paths()
     test_any_read_unbox()
+    test_any_pass_and_native_isinstance()
 
     if failures == 0 to i32:
         printf("All Mantiq Dict regression tests PASSED!\n" to cstr)
