@@ -34,6 +34,11 @@ class ClassTransformer:
         self.field_initializers: Dict[str, ast.AST] = {}
         self.init_node: Optional[ast.FunctionDef] = None
         self.methods: List[ast.FunctionDef] = []
+        # Names assigned in the CLASS BODY (not via self.X in __init__).
+        # These are Python class attributes — emitted as Mantiq class-level
+        # attribute slots (`public var x as T = init`), shared across
+        # instances. Instance fields (self.X in __init__) stay bare.
+        self.class_attr_names: Set[str] = set()
 
     def _get_base_name(self, base_node: ast.AST) -> str:
         if isinstance(base_node, ast.Name):
@@ -54,14 +59,27 @@ class ClassTransformer:
                 self.fields[field_name] = field_type
                 if item.value:
                     self.field_initializers[field_name] = item.value
+                    # A class-body annotation WITH a value is a Python class
+                    # attribute (shared slot), not a per-instance field.
+                    self.class_attr_names.add(field_name)
 
             elif isinstance(item, ast.Assign):
                 for target in item.targets:
                     if isinstance(target, ast.Name):
                         field_name = target.id
                         field_type = self.type_env.infer_expression_type(item.value)
+                        # A class attribute initialized to None is DYNAMIC —
+                        # it will hold whatever is assigned later (e.g. a
+                        # framework reference). infer_expression_type(None)
+                        # is "void", which cannot store an Any value; widen
+                        # it to Any so the shared slot accepts the assignment.
+                        if isinstance(item.value, ast.Constant) and item.value.value is None:
+                            field_type = "Any"
                         self.fields[field_name] = field_type
                         self.field_initializers[field_name] = item.value
+                        # A class-body assignment is a Python class attribute
+                        # (shared slot), not a per-instance field.
+                        self.class_attr_names.add(field_name)
 
             elif isinstance(item, ast.FunctionDef):
                 if item.name == "__init__":
@@ -150,7 +168,12 @@ class ClassTransformer:
             lines.append("    public var _unused as i64")
         else:
             for field_name, field_type in self.fields.items():
-                if field_name in self.field_initializers:
+                # Only CLASS attributes (class-body assignments) carry a
+                # class-body initializer. Instance fields (self.X in __init__)
+                # are emitted bare — their initializer expressions reference
+                # self/params, which are invalid at class-body scope; the
+                # assignment happens in the emitted __init__ instead.
+                if field_name in self.class_attr_names and field_name in self.field_initializers:
                     init_expr = visitor.visit_expr(self.field_initializers[field_name])
                     lines.append(f"    public var {field_name} as {field_type} = {init_expr}")
                 else:

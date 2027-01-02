@@ -445,6 +445,14 @@ class NizamTranspilerVisitor(ast.NodeVisitor):
         self.current_class_fields = set(transformer.fields.keys())
 
         self.indent_level += 1
+        # __init__ is emitted as a real method (the compiler's auto-ctor
+        # invokes it with the ctor kwargs). Its self.X = ... assignments
+        # lower to (deref self).X = ... and the instance fields it fills are
+        # declared bare in the class body — previously __init__ was dropped
+        # and its assignments leaked into the class body as field
+        # initializers referencing self/params (invalid at class scope).
+        if transformer.init_node is not None:
+            self.visit_FunctionDef(transformer.init_node)
         for method in transformer.methods:
             self.visit_FunctionDef(method)
         self.indent_level -= 1
@@ -540,19 +548,12 @@ class NizamTranspilerVisitor(ast.NodeVisitor):
         inferred_type = self.type_env.infer_expression_type(node.value)
 
         for target in node.targets:
-            # Python `cls._framework_ref = ref(framework)` -> transform to
-            # `_framework_ref = ref(framework)` without the `cls.` prefix,
-            # since Mantiq has no class-level storage. The var with this name
-            # will be resolved at module scope (the ClassTransformer emits
-            # `public var _framework_ref as void` in the struct, and this
-            # assignment updates the module-level slot instead).
-            if (isinstance(target, ast.Attribute)
-                    and isinstance(target.value, ast.Name)
-                    and target.value.id == "cls"
-                    and target.attr == "_framework_ref"):
-                # Emit just `_framework_ref = val` without `cls.` prefix.
-                # The type_env will infer the type from the R expr.
-                target_name = "_framework_ref"
+            # `cls.x = val` (classmethod class-attr write): emit `cls.x = val`
+            # as-is — the compiler routes cls.x to the class-level attribute
+            # slot (#14). weakref.ref(x) is lowered to x by _format_call, so
+            # the value stored is the object itself (Mantiq has no weakrefs).
+            target_name = self._get_target_name(target)
+            if target_name:
                 if target_name not in self.declared_variables:
                     self.declared_variables.add(target_name)
                     self.type_env.define(target_name, inferred_type)
@@ -560,17 +561,8 @@ class NizamTranspilerVisitor(ast.NodeVisitor):
                 else:
                     self.emit(f"{target_name} = {val_str}")
             else:
-                target_name = self._get_target_name(target)
-                if target_name:
-                    if target_name not in self.declared_variables:
-                        self.declared_variables.add(target_name)
-                        self.type_env.define(target_name, inferred_type)
-                        self.emit(f"var {target_name} as {inferred_type} = {val_str}")
-                    else:
-                        self.emit(f"{target_name} = {val_str}")
-                else:
-                    target_str = self.visit_expr(target)
-                    self.emit(f"{target_str} = {val_str}")
+                target_str = self.visit_expr(target)
+                self.emit(f"{target_str} = {val_str}")
 
     def visit_AugAssign(self, node: ast.AugAssign):
         target_str = self.visit_expr(node.target)
@@ -845,6 +837,21 @@ class NizamTranspilerVisitor(ast.NodeVisitor):
         return " ".join(parts)
 
     def _format_call(self, node: ast.Call) -> str:
+        # weakref.ref(x) -> x: Mantiq has no weak references. Storing the
+        # object directly keeps the common PyThra pattern (a framework ref
+        # shared across widgets) working; the deref call w() is lowered to
+        # the bare value below.
+        if (isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "weakref"
+                and node.func.attr == "ref"
+                and len(node.args) >= 1):
+            return self.visit_expr(node.args[0])
+        # weakref deref: w() -> w. _framework_ref is the PyThra framework
+        # ref (a weakref.ref in Python); since weakref.ref(x) lowered to x,
+        # the deref call is just the bare value.
+        if isinstance(node.func, ast.Attribute) and node.func.attr == "_framework_ref" and not node.args:
+            return self.visit_expr(node.func)
         # Dynamic introspection: getattr, setattr, hasattr
         if isinstance(node.func, ast.Name):
             if node.func.id == "getattr" and len(node.args) >= 2:
