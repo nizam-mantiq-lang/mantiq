@@ -18,6 +18,7 @@ extern fn printf(format as cstr, ...) as i32
 extern fn exit(code as i32)
 extern fn strcmp(s1 as cstr, s2 as cstr) as i32
 extern fn __mantiq_has_method(tname as cstr, mname as cstr) as i32
+extern fn __mantiq_type_name(v as Any) as cstr
 
 
 // ── Helpers for Semantic Diagnostic Verification (issue #7 tests) ───────────
@@ -350,6 +351,73 @@ class DispatchTarget:
         return "tuple"
 
 
+// ── Section 12: #14 class-level attribute storage ───────────────────────────
+// `class C: var x as T = init` declares a CLASS attribute (Python parity):
+// one shared @__cattr_<C>_<x> global slot, NOT an instance field. cls.x /
+// C.x / self.x reads resolve to it; bare vars stay instance fields.
+class Counter12:
+    var hits as i32 = 0
+    var label as i32
+
+    @classmethod
+    fn bump12(cls):
+        cls.hits = cls.hits + 1 to i32
+
+    @classmethod
+    fn get_hits12(cls) as i32:
+        return cls.hits
+
+    fn instance_hits12(self) as i32:
+        // self fallback: reads the CLASS attr (no instance field)
+        return (deref self).hits
+
+class CounterChild12(Counter12):
+    fn child_hits12(self) as i32:
+        // inherited class attr via self fallback
+        return (deref self).hits
+
+class Box12:
+    var payload as Any = None
+
+    @classmethod
+    fn put12(cls, v as Any):
+        cls.payload = v
+
+    @classmethod
+    fn fetch12(cls) as Any:
+        return cls.payload
+
+
+fn test_class_level_storage():
+    printf("[TEST] Testing #14 class-level attribute storage...\n" to cstr)
+    // 1. shared state across calls
+    Counter12.bump12()
+    Counter12.bump12()
+    Counter12.bump12()
+    assert_true(Counter12.get_hits12() == 3 to i32, "class attr shared across calls" to cstr)
+    // 2. self fallback read
+    let b12 as Counter12 = Counter12()
+    assert_true(b12.instance_hits12() == 3 to i32, "self.x reads class attr" to cstr)
+    // 3. inherited class attr via subclass self
+    let c12 as CounterChild12 = CounterChild12()
+    assert_true(c12.child_hits12() == 3 to i32, "inherited class attr via self" to cstr)
+    // 4. subclass write shares the SAME slot (not a copy)
+    CounterChild12.bump12()
+    assert_true(Counter12.get_hits12() == 4 to i32, "subclass write hits the shared slot" to cstr)
+    // 5. Any-typed class attr (the base.py _framework_ref pattern)
+    Box12.put12(7 to i64)
+    let fv12 as Any = Box12.fetch12()
+    assert_true(__mantiq_type_name(fv12) == "i64" to cstr, "Any class attr round-trips with RTTI" to cstr)
+    // 6. instance fields remain per-instance (bare var)
+    let i1 as Counter12 = Counter12()
+    let i2 as Counter12 = Counter12()
+    i1.label = 10
+    i2.label = 20
+    assert_true(i1.label == 10 to i32 and i2.label == 20 to i32, "bare vars stay per-instance fields" to cstr)
+    printf("  [PASS] #14 class-level storage: shared, self-fallback, inherited, Any.\n" to cstr)
+    return True
+
+
 fn test_rtti_dynamic_dispatch():
     printf("[TEST] Testing #24 RTTI dynamic-dispatch lookup...\n" to cstr)
     assert_true(__mantiq_has_method("DispatchTarget" to cstr, "to_tuple" to cstr) == 1 to i32, "has_method finds a real method" to cstr)
@@ -377,8 +445,9 @@ fn main() -> i32:
     let t9 as bool = test_ctor_calls_init()
     let t10 as bool = test_inherited_method_calls()
     let t11 as bool = test_rtti_dynamic_dispatch()
+    let t12 as bool = test_class_level_storage()
 
-    if t1 and t2 and t3 and t4 and t5 and t6 and t7 and t8 and t9 and t10 and t11:
+    if t1 and t2 and t3 and t4 and t5 and t6 and t7 and t8 and t9 and t10 and t11 and t12:
         printf("============================================================\n" to cstr)
         printf("All Mantiq OOP regression tests PASSED!\n" to cstr)
         printf("============================================================\n" to cstr)

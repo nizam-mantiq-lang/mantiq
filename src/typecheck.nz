@@ -225,12 +225,19 @@ struct TypeChecker:
     public var current_function_return as Option[ptr[Type]]
     public var inferred_return_type as ptr[Type]
     public var current_struct_type as ptr[Type]
+    // #14: class-level attribute storage. `class C: var x as T = init`
+    // declares a CLASS attribute (Python parity): one shared slot per
+    // class, NOT an instance field. This table maps "C.attr" -> the
+    // attribute's declared type so `cls.attr` / `C.attr` / `self.attr`
+    // reads resolve instead of tripping the E0315 no-class-storage gate.
+    public var class_attr_types as Dict[String, ptr[Type]]
 
     public fn init_tc(self as ptr[TypeChecker], sema as ptr[Sema]):
         (deref self).sema = sema
         (deref self).current_function_return = Empty
         (deref self).inferred_return_type = None to ptr[Type]
         (deref self).current_struct_type = None to ptr[Type]
+        (deref self).class_attr_types = Dict[String, ptr[Type]]()
 
     public fn fill_default_call_args(
         self as ptr[TypeChecker],
@@ -2987,10 +2994,41 @@ struct TypeChecker:
                             if cls_in_n10.data != None to ptr[u8] and strcmp(cls_in_n10.data to cstr, "cls" to cstr) == 0:
                                 cls_hit10 = True
                 if cls_hit10:
-                    let d10 as ptr[Diagnostic] = (deref (deref self).sema).report_error_node("E0315" to cstr, String.make("member access on `cls` — @classmethod has no class-level storage" to cstr), node)
+                    // #14: class-level storage — when the attribute IS a
+                    // declared class attribute of the current class (or any
+                    // base, via the __base_ chain), resolve to its declared
+                    // type. Codegen routes `cls.attr` reads/writes to the
+                    // shared @__cattr_<C>_<attr> global slot.
+                    let ca_nm14 as String = node_name(node)
+                    var ca_res14 as ptr[Type] = None to ptr[Type]
+                    var cur_c14 as String = String.make("" to cstr)
+                    if ca_nm14.data != None to ptr[u8] and ca_nm14.len > 0 to usize and (deref self).current_struct_type != None to ptr[Type]:
+                        cur_c14 = (deref (deref self).current_struct_type).name
+                    var ca_d14 as i64 = 0 to i64
+                    while cur_c14.len > 0 to usize and ca_res14 == None to ptr[Type] and ca_d14 < 16 to i64:
+                        let ca_k14 as StringBuilder = StringBuilder.make()
+                        ca_k14.append(cur_c14.data to cstr)
+                        ca_k14.append("." to cstr)
+                        ca_k14.append(ca_nm14.data to cstr)
+                        let ca_ks14 as String = ca_k14.to_string()
+                        ca_k14.deinit()
+                        if (deref self).class_attr_types.has(ca_ks14):
+                            ca_res14 = (deref self).class_attr_types[ca_ks14]
+                        else:
+                            let cs_sym14 as ptr[Symbol] = (deref (deref self).sema).lookup_symbol(cur_c14)
+                            if cs_sym14 != None to ptr[Symbol] and (deref cs_sym14).decl_node != None to ptr[Node]:
+                                cur_c14 = node_target((deref cs_sym14).decl_node)
+                            else:
+                                cur_c14 = String.make("" to cstr)
+                        ca_d14 = ca_d14 + 1 to i64
+                    if ca_res14 != None to ptr[Type]:
+                        ret_type = ca_res14
+                        set_node_inferred_type(node, ret_type)
+                        return ret_type
+                    let d10 as ptr[Diagnostic] = (deref (deref self).sema).report_error_node("E0315" to cstr, String.make("member access on `cls` — no class-level attribute `this`" to cstr), node)
                     if d10 != None to ptr[Diagnostic]:
-                        d10.set_explanation(String.make("@classmethod parses but class-level attribute storage is not implemented: `cls` compiles as an untyped box and member access falls through to heuristics (invalid IR). Tracked as a feature request." to cstr))
-                        d10.add_help(String.make("Use instance fields (set via __init__), or a module-level global for state shared across instances." to cstr))
+                        d10.set_explanation(String.make("`cls` resolves to the class, but the attribute has no class-level storage: it was not declared as a class attribute in the class body." to cstr))
+                        d10.add_help(String.make("Declare it in the class body with an initializer (e.g. `var r as ptr[F8] = None`) to make it a class attribute, use an instance field (set via __init__), or a module-level global." to cstr))
                     ret_type = make_type(TypeKind.Any)
                     return ret_type
             if obj_kind == TypeKind.String or obj_kind == TypeKind.List or obj_kind == TypeKind.Dict:
@@ -3613,6 +3651,44 @@ struct TypeChecker:
                     (deref sema_cd).current_scope = class_scope_cd
                 let saved_struct_t as ptr[Type] = (deref self).current_struct_type
                 (deref self).current_struct_type = ret_type
+
+                // #14: collect class-level attributes BEFORE the body
+                // typecheck — methods in the body resolve `cls.attr`
+                // against this table (the E0315 gate). A class-body
+                // VarDecl WITH an initializer is a class attribute
+                // (Python parity: one shared slot per class); a bare
+                // VarDecl stays an instance field. The initializer
+                // itself is typechecked by the regular body walk
+                // (VarDecl branch) — here we only register the type.
+                let ca_body14 as ptr[Node] = node_body(node)
+                if ca_body14 != None to ptr[Node] and node_kind(ca_body14) == NodeType.BlockStmt:
+                    let ca_decls14 as List[ptr[Node]] = node_declarations(ca_body14)
+                    let ca_count14 as i64 = ca_decls14.length()
+                    var cai14 as i64 = 0 to i64
+                    while cai14 < ca_count14:
+                        let ca_d14 as ptr[Node] = ca_decls14[cai14]
+                        if node_kind(ca_d14) == NodeType.VarDecl and node_left(ca_d14) != None to ptr[Node]:
+                            let ca_nm14 as String = node_name(ca_d14)
+                            if ca_nm14.data != None to ptr[u8] and ca_nm14.len > 0 to usize and class_name.data != None to ptr[u8]:
+                                var ca_t14 as ptr[Type] = None to ptr[Type]
+                                let ca_anns14 as ptr[List[Option[ptr[TypeAnnotation]]]] = node_type_annots(ca_d14)
+                                if ca_anns14 != None to ptr[List[Option[ptr[TypeAnnotation]]]] and (deref ca_anns14).length() > 0 to i64:
+                                    let ca_opt14 as Option[ptr[TypeAnnotation]] = (deref ca_anns14)[0 to i64]
+                                    let ca_ref14 as ptr[OptionLayout] = (ref ca_opt14) to ptr[OptionLayout]
+                                    if option_has_value(ca_ref14):
+                                        let ca_an14 as ptr[TypeAnnotation] = option_value(ca_ref14)
+                                        if ca_an14 != None to ptr[TypeAnnotation]:
+                                            ca_t14 = self.resolve_type_annotation(ca_an14)
+                                if ca_t14 == None to ptr[Type]:
+                                    ca_t14 = make_type(TypeKind.Any)
+                                let ca_key14 as StringBuilder = StringBuilder.make()
+                                ca_key14.append(class_name.data to cstr)
+                                ca_key14.append("." to cstr)
+                                ca_key14.append(ca_nm14.data to cstr)
+                                (deref self).class_attr_types[ca_key14.to_string()] = ca_t14
+                                ca_key14.deinit()
+                        cai14 = cai14 + 1 to i64
+
                 let dummy_cd as ptr[Type] = self.typecheck_node(node_body(node))
 
                 // 2. Validate @override and @final on methods of this class

@@ -1406,6 +1406,13 @@ struct LLVMCodegen:
     public var global_types as Dict[String, String]
     public var global_init_names as List[String]
     public var global_init_exprs as Dict[String, ptr[Node]]
+    // #14: class-level attribute storage. `class C: var x as T = init`
+    // emits ONE global slot @__cattr_<C>_<x> per attribute (Python
+    // parity: shared across instances, not an instance field).
+    // class_attr_globals maps "C.attr" -> the global symbol name;
+    // class_attr_lltypes maps "C.attr" -> its LLVM storage type.
+    public var class_attr_globals as Dict[String, String]
+    public var class_attr_lltypes as Dict[String, String]
     public var active_param_block as ptr[Node]
     public var active_block_exit as String
     public var target as Target
@@ -1480,6 +1487,8 @@ struct LLVMCodegen:
         (deref self).global_types = Dict[String, String]()
         (deref self).global_init_names = List[String]()
         (deref self).global_init_exprs = Dict[String, ptr[Node]]()
+        (deref self).class_attr_globals = Dict[String, String]()
+        (deref self).class_attr_lltypes = Dict[String, String]()
         (deref self).active_param_block = None to ptr[Node]
         (deref self).active_block_exit = String.make("" to cstr)
         (deref self).target = Target.x86_64_linux()
@@ -4186,6 +4195,17 @@ struct LLVMCodegen:
                         if (al_p to ptr[u8]) != (None to ptr[u8]) and (deref al_p).data != None to ptr[u8]:
                             set_dict_str(ref (deref self).py_module_aliases, deref al_p, tgt)
             i = i + 1 to i64
+        // Pass 0.7 (#14): emit class-level attribute global slots BEFORE
+        // Pass 1 — class method bodies are emitted inside Pass 1
+        // (emit_class_decl -> emit_class_methods), and a body referencing
+        // ANOTHER class's attribute (declared later) must still resolve.
+        // emit_class_attr_globals is idempotent per "C.attr" key.
+        i = 0 to i64
+        while i < count:
+            let decl_ca as ptr[Node] = get_node_decl(ref decls, i)
+            if node_kind(decl_ca) == NodeType.ClassDecl:
+                self.emit_class_attr_globals(decl_ca, node_name(decl_ca))
+            i = i + 1 to i64
         // Pass 1: Emit all type definitions (structs, classes, interfaces, enums, unions)
         // so their field indices and layouts are registered before compiling any functions
         i = 0 to i64
@@ -5846,6 +5866,24 @@ struct LLVMCodegen:
         elif nt == NodeType.IndexExpr: // IndexExpr
             return self.emit_index_expr(node)
         elif nt == NodeType.MemberExpr: // MemberExpr
+            // #14: class-attribute read — `cls.x` / `C.x` / `self.x`
+            // fallback. Loads the shared @__cattr_ slot directly.
+            let ca_g14 as String = self.lookup_class_attr_global(node)
+            if ca_g14.len > 0 to usize:
+                var ca_t14 as String = self.class_attr_global_type(node)
+                if ca_t14.len == 0 to usize:
+                    ca_t14 = type_to_llvm(node_inferred_type(node))
+                if ca_t14.len == 0 to usize or strcmp(ca_t14.data to cstr, "void" to cstr) == 0:
+                    ca_t14 = String.make("ptr" to cstr)
+                let ca_reg14 as ptr[u8] = self.fresh_temp()
+                append_cstr(ref (deref self).main_out, "  ")
+                append_cstr(ref (deref self).main_out, ca_reg14 to cstr)
+                append_cstr(ref (deref self).main_out, " = load ")
+                append_str(ref (deref self).main_out, ca_t14)
+                append_cstr(ref (deref self).main_out, ", ptr @")
+                append_str(ref (deref self).main_out, ca_g14)
+                append_cstr(ref (deref self).main_out, "\n")
+                return ca_reg14
             let obj as ptr[Node] = node_left(node)
             if obj != None to ptr[Node] and node_kind(obj) == NodeType.Identifier and node_name(obj).data != None:
                 let id_name as cstr = node_name(obj).data to cstr
@@ -6099,6 +6137,163 @@ struct LLVMCodegen:
             return buf
         return"void" to ptr[u8]
 
+    // ── #14: class-level attribute storage ─────────────────────────────
+    // `class C: var x as T = init` declares a CLASS attribute: one shared
+    // global slot @__cattr_<C>_<x> (Python parity — shared across
+    // instances, NOT an instance field). Emitted once per class in a
+    // pre-pass before method bodies so `cls.x` / `C.x` / `self.x`
+    // resolution inside any method can find the slot.
+    public fn emit_class_attr_globals(self as ptr[LLVMCodegen], node as ptr[Node], name as String):
+        if name.data == None to ptr[u8] or name.len == 0 to usize:
+            return
+        let body7 as ptr[Node] = node_body(node)
+        if body7 == None to ptr[Node]:
+            return
+        let decls7 as List[ptr[Node]] = node_declarations(body7)
+        let cnt7 as i64 = decls7.length()
+        var i7 as i64 = 0 to i64
+        while i7 < cnt7:
+            let d7 as ptr[Node] = decls7[i7]
+            if node_kind(d7) == NodeType.VarDecl and node_left(d7) != None to ptr[Node]:
+                let a_nm7 as String = node_name(d7)
+                if a_nm7.data != None to ptr[u8] and a_nm7.len > 0 to usize:
+                    let a_key7 as StringBuilder = StringBuilder.make()
+                    append_str(ref a_key7, name)
+                    append_cstr(ref a_key7, "." to cstr)
+                    append_str(ref a_key7, a_nm7)
+                    let a_ks7 as String = a_key7.to_string()
+                    a_key7.deinit()
+                    if not (deref self).class_attr_globals.has(a_ks7):
+                        // LLVM storage type (inferred from the annotation;
+                        // void/unknown erases to ptr — Any stays the fat slot)
+                        var a_ty7 as String = type_to_llvm(node_inferred_type(d7))
+                        if a_ty7.len == 0 to usize or strcmp(a_ty7.data to cstr, "void" to cstr) == 0:
+                            a_ty7 = String.make("ptr" to cstr)
+                        let g_nm7 as StringBuilder = StringBuilder.make()
+                        append_cstr(ref g_nm7, "__cattr_" to cstr)
+                        append_str(ref g_nm7, name)
+                        append_cstr(ref g_nm7, "_" to cstr)
+                        append_str(ref g_nm7, a_nm7)
+                        let g_s7 as String = g_nm7.to_string()
+                        g_nm7.deinit()
+                        set_dict_str(ref (deref self).class_attr_globals, a_ks7, g_s7)
+                        set_dict_str(ref (deref self).class_attr_lltypes, a_ks7, a_ty7)
+                        // Storage type registry — consumed by the read-path
+                        // load typing (class_attr_global_type).
+                        set_dict_str(ref (deref self).global_types, g_s7, a_ty7)
+                        // Type-correct default initializer (same convention
+                        // as module globals: aggregates/ptr zeroinit, scalars 0)
+                        var a_init7 as String = String.make("0" to cstr)
+                        if a_ty7.len > 0 to usize:
+                            let a_c7 as u8 = deref a_ty7.data
+                            if a_c7 == 123 to u8 or a_c7 == 37 to u8 or strcmp(a_ty7.data to cstr, "ptr" to cstr) == 0:
+                                a_init7 = String.make("zeroinitializer" to cstr)
+                            elif strcmp(a_ty7.data to cstr, "double" to cstr) == 0 or strcmp(a_ty7.data to cstr, "float" to cstr) == 0 or strcmp(a_ty7.data to cstr, "fp128" to cstr) == 0 or strcmp(a_ty7.data to cstr, "half" to cstr) == 0:
+                                let f_buf7 as ptr[u8] = make[u8](64 to usize) to ptr[u8]
+                                extern fn format_llvm_float(val as f64, is_f32 as i32, out_buf as ptr[u8])
+                                var is_f32_7 as i32 = 0 to i32
+                                if strcmp(a_ty7.data to cstr, "float" to cstr) == 0 or strcmp(a_ty7.data to cstr, "half" to cstr) == 0:
+                                    is_f32_7 = 1 to i32
+                                format_llvm_float(0.0, is_f32_7, f_buf7)
+                                a_init7 = String.make(f_buf7 to cstr)
+                                free(f_buf7 to ptr)
+                        // Emit the global slot
+                        let g_hdr7 as ptr[u8] = make[u8](256 to usize) to ptr[u8]
+                        let _ as i32 = sprintf(g_hdr7, "@%s = internal global %s %s, align 8\n" to cstr, g_s7.data to cstr, a_ty7.data to cstr, a_init7.data to cstr)
+                        append_cstr(ref (deref self).type_out, g_hdr7 to cstr)
+                        free(g_hdr7 to ptr)
+                        a_init7.deinit()
+                        // Non-constant initializers get a runtime store at
+                        // the top of main (same mechanism as module globals
+                        // — emit_global_runtime_inits consumes these).
+                        let a_init_node7 as ptr[Node] = node_left(d7)
+                        if node_kind(a_init_node7) != NodeType.NumberLiteral:
+                            (deref self).global_init_exprs[g_s7] = a_init_node7
+                            (deref self).global_init_names.append(g_s7)
+            i7 = i7 + 1 to i64
+
+    // Resolve a MemberExpr to a class-attribute global slot. Returns the
+    // global symbol name (WITHOUT @) when the member is a class-attr
+    // access: `cls.x` / `(deref cls).x` in class C, `C.x` on a class-name
+    // receiver, or `self.x` / `(deref self).x` where x is a class attr of
+    // the current class or a base (instance fields win — Python lookup
+    // order). Returns "" for regular instance/builtin members.
+    public fn lookup_class_attr_global(self as ptr[LLVMCodegen], member as ptr[Node]) as String:
+        let empty9 as String = String.make("" to cstr)
+        let obj9 as ptr[Node] = node_left(member)
+        let attr9 as String = node_name(member)
+        if obj9 == None to ptr[Node] or attr9.data == None to ptr[u8] or attr9.len == 0 to usize:
+            return empty9
+        // Unwrap `(deref X)` -> X
+        var recv9 as ptr[Node] = obj9
+        if node_kind(obj9) == NodeType.UnaryExpr:
+            let op9 as String = node_op(obj9)
+            if op9.data != None to ptr[u8] and strcmp(op9.data to cstr, "deref" to cstr) == 0:
+                let inner9 as ptr[Node] = node_left(obj9)
+                if inner9 != None to ptr[Node]:
+                    recv9 = inner9
+        if node_kind(recv9) != NodeType.Identifier:
+            return empty9
+        let recv_nm9 as String = node_name(recv9)
+        if recv_nm9.data == None to ptr[u8] or recv_nm9.len == 0 to usize:
+            return empty9
+        var start_cls9 as String = String.make("" to cstr)
+        let rn9 as cstr = recv_nm9.data to cstr
+        var is_self9 as bool = False
+        if strcmp(rn9, "cls" to cstr) == 0:
+            if (deref self).current_struct_name.len > 0 to usize:
+                start_cls9 = (deref self).current_struct_name
+        elif strcmp(rn9, "self" to cstr) == 0:
+            is_self9 = True
+            if (deref self).current_struct_name.len > 0 to usize:
+                start_cls9 = (deref self).current_struct_name
+        else:
+            // Explicit receiver: only a class-name receiver can own the attr
+            start_cls9 = recv_nm9
+        if start_cls9.len == 0 to usize:
+            return empty9
+        // Walk the class/base chain (__base_<C> aliases). For `self`,
+        // instance fields at ANY level of the chain win (Python lookup:
+        // instance attr shadows inherited class attr).
+        var cur9 as String = start_cls9
+        var depth9 as i64 = 0
+        var inst_hit9 as bool = False
+        while cur9.len > 0 to usize and depth9 < 16 to i64:
+            let if_k9 as StringBuilder = StringBuilder.make()
+            append_str(ref if_k9, cur9)
+            append_cstr(ref if_k9, "." to cstr)
+            append_str(ref if_k9, attr9)
+            let if_ks9 as String = if_k9.to_string()
+            if_k9.deinit()
+            if is_self9 and (deref self).struct_field_indices.has(if_ks9):
+                inst_hit9 = True
+            if inst_hit9:
+                break
+            if (deref self).class_attr_globals.has(if_ks9):
+                let g9 as String = (deref self).class_attr_globals[if_ks9]
+                return g9
+            // advance to base
+            let bk9 as StringBuilder = StringBuilder.make()
+            append_cstr(ref bk9, "__base_" to cstr)
+            append_str(ref bk9, cur9)
+            let bk_ks9 as String = bk9.to_string()
+            bk9.deinit()
+            if (deref self).type_aliases.has(bk_ks9):
+                cur9 = (deref self).type_aliases[bk_ks9]
+            else:
+                cur9 = String.make("" to cstr)
+            depth9 = depth9 + 1 to i64
+        return empty9
+
+    // LLVM storage type of a class-attr global ("C.attr" -> type), or "".
+    public fn class_attr_global_type(self as ptr[LLVMCodegen], member as ptr[Node]) as String:
+        let g9t as String = self.lookup_class_attr_global(member)
+        if g9t.len == 0 to usize:
+            return String.make("" to cstr)
+        if (deref self).global_types.has(g9t):
+            return (deref self).global_types[g9t]
+        return String.make("" to cstr)
+
     public fn emit_lvalue_ptr(self as ptr[LLVMCodegen], node as ptr[Node]) as ptr[u8]:
         if node == None to ptr[Node]:
             return"null" to ptr[u8]
@@ -6150,6 +6345,15 @@ struct LLVMCodegen:
                         return self.emit_lvalue_ptr(get_node_decl(ref args_list, 0 to i64))
             return self.emit_expr(node)
         elif nt == NodeType.MemberExpr:
+            // #14: class-attribute lvalue — the global slot IS the storage
+            // (reads load from it, writes store to it; callers of
+            // emit_lvalue_ptr get the @symbol directly, same convention as
+            // module globals in the Identifier branch above).
+            let ca_g14l as String = self.lookup_class_attr_global(node)
+            if ca_g14l.len > 0 to usize:
+                let ca_buf14 as ptr[u8] = make[u8](256 to usize) to ptr[u8]
+                let _ as i32 = sprintf(ca_buf14, "@%s" to cstr, ca_g14l.data to cstr)
+                return ca_buf14
             let obj as ptr[Node] = node_left(node)
             let obj_ptr as ptr[u8] = self.emit_lvalue_ptr(obj)
             let field_name as String = node_name(node)
@@ -6980,11 +7184,21 @@ struct LLVMCodegen:
                                 val_type = String.make("{ ptr, i64, i64 }" to cstr)
             if strcmp(val_type.data to cstr, "{ ptr, ptr }" to cstr) == 0:
                 if node_kind(left) == NodeType.MemberExpr:
-                    let field_name as String = node_name(left)
-                    if field_name.data != None:
-                        val_type = self.get_struct_field_type("Node" to cstr, field_name.data to cstr)
+                    // #14: class-attr target — the slot's own storage type
+                    // wins over the "Node" field heuristic.
+                    let ca_vt14 as String = self.class_attr_global_type(left)
+                    if ca_vt14.len > 0 to usize:
+                        val_type = ca_vt14
+                    else:
+                        let field_name as String = node_name(left)
+                        if field_name.data != None:
+                            val_type = self.get_struct_field_type("Node" to cstr, field_name.data to cstr)
             if strcmp(val_type.data to cstr, "void" to cstr) == 0 or strcmp(val_type.data to cstr, "{ ptr, ptr }" to cstr) == 0:
-                val_type = String.make("ptr" to cstr)
+                // #14: never erase a class-attr Any slot to a bare ptr —
+                // the store must stay fat { ptr, ptr } for the global.
+                let ca_vg14 as bool = node_kind(left) == NodeType.MemberExpr and self.lookup_class_attr_global(left).len > 0 to usize
+                if not ca_vg14:
+                    val_type = String.make("ptr" to cstr)
             if node_kind(right) == NodeType.BooleanLiteral:
                 val_type = String.make("i8" to cstr)
             elif strcmp(val_type.data to cstr, "i8" to cstr) == 0:
@@ -7045,9 +7259,14 @@ struct LLVMCodegen:
                 boxed_any = True
             if strcmp(target_type.data to cstr, "{ ptr, ptr }" to cstr) == 0 and not boxed_any:
                 if node_kind(left) == NodeType.MemberExpr:
-                    let field_name as String = node_name(left)
-                    if field_name.data != None:
-                        target_type = self.get_struct_field_type("Node" to cstr, field_name.data to cstr)
+                    // #14: class-attr target — slot storage type wins.
+                    let ca_tt14 as String = self.class_attr_global_type(left)
+                    if ca_tt14.len > 0 to usize:
+                        target_type = ca_tt14
+                    else:
+                        let field_name as String = node_name(left)
+                        if field_name.data != None:
+                            target_type = self.get_struct_field_type("Node" to cstr, field_name.data to cstr)
             if strcmp(target_type.data to cstr, "void" to cstr) == 0 or strcmp(target_type.data to cstr, "{ ptr, ptr }" to cstr) == 0:
                 target_type = val_type
             if node_kind(right) == NodeType.StringLiteral and (deref target_type.data) == 123 to u8 and not boxed_any:
@@ -9609,6 +9828,61 @@ struct LLVMCodegen:
                         let fc as u8 = deref (o_name.data to ptr[u8])
                         if fc >= 65 to u8 and fc <= 90 to u8:
                             is_struct_static = True
+                // #14: classmethod call site — `C.m(...)`: the receiver is
+                // the class itself (an uppercase identifier receiver took
+                // the is_struct_static path, so NO instance-receiver arg
+                // was added). The method def takes `cls` as its first
+                // param: pass the class's RTTI descriptor (the class
+                // object) as cls. Gated on the mangled method existing so
+                // static closure FIELDS keep the closure-member path.
+                if is_struct_static and node_kind(obj_node) == NodeType.Identifier:
+                    let cs_m14 as String = node_name(callee)
+                    let cs_nm14 as String = node_name(obj_node)
+                    // CLASS receivers only — struct static methods
+                    // (String.make etc.) keep their no-receiver ABI; the
+                    // __is_class_ marker is set by emit_class_decl for
+                    // classes alone. Without this gate the cls arg would
+                    // be prepended to every uppercase-receiver call,
+                    // miscompiling std struct-method calls.
+                    let cs_ick14 as StringBuilder = StringBuilder.make()
+                    append_cstr(ref cs_ick14, "__is_class_" to cstr)
+                    append_str(ref cs_ick14, cs_nm14)
+                    let cs_ics14 as String = cs_ick14.to_string()
+                    cs_ick14.deinit()
+                    let cs_is_cls14 as bool = (deref self).struct_field_indices.has(cs_ics14)
+                    if cs_is_cls14 and cs_m14.data != None to ptr[u8] and cs_nm14.data != None to ptr[u8] and cs_nm14.len > 0 to usize:
+                        // Inherited classmethods resolve through the base
+                        // chain (Child.bump -> Base_bump) — walk it, same
+                        // as the fn_target_name resolution below.
+                        var cs_cur14 as String = cs_nm14
+                        var cs_hit14 as bool = False
+                        var cs_d14 as i64 = 0 to i64
+                        while cs_cur14.len > 0 to usize and not cs_hit14 and cs_d14 < 16 to i64:
+                            let cs_mk14 as StringBuilder = StringBuilder.make()
+                            append_str(ref cs_mk14, cs_cur14)
+                            append_cstr(ref cs_mk14, "_" to cstr)
+                            append_str(ref cs_mk14, cs_m14)
+                            let cs_mks14 as String = cs_mk14.to_string()
+                            cs_mk14.deinit()
+                            if (deref self).program_functions.has(cs_mks14) or (deref self).defined_functions.has(cs_mks14):
+                                cs_hit14 = True
+                            else:
+                                let cs_bk14 as StringBuilder = StringBuilder.make()
+                                append_cstr(ref cs_bk14, "__base_" to cstr)
+                                append_str(ref cs_bk14, cs_cur14)
+                                let cs_bks14 as String = cs_bk14.to_string()
+                                cs_bk14.deinit()
+                                if (deref self).type_aliases.has(cs_bks14):
+                                    cs_cur14 = (deref self).type_aliases[cs_bks14]
+                                else:
+                                    cs_cur14 = String.make("" to cstr)
+                            cs_d14 = cs_d14 + 1 to i64
+                        if cs_hit14:
+                            self.ensure_rtti_for_type(cs_nm14)
+                            append_cstr(ref arg_buf, "ptr @__rtti_")
+                            append_str(ref arg_buf, cs_nm14)
+                            if args.length() > 0 to i64:
+                                append_cstr(ref arg_buf, ", ")
                 if not is_struct_static:
                     var is_super as bool = False
                     if node_kind(obj_node) == NodeType.Identifier and strcmp(node_name(obj_node).data to cstr, "super" to cstr) == 0:
@@ -10292,6 +10566,16 @@ struct LLVMCodegen:
                         if (deref self).type_aliases.has(mkey_s):
                             expected_p_type = (deref self).type_aliases[mkey_s]
                             is_method_call_arg = True
+            // #14: the Any-boxing decision above ran BEFORE this re-lookup
+            // (method params record under the MANGLED name C_m#N, so the
+            // plain lookup misses), leaving a primitive arg into an Any
+            // method param unboxed — `Box.put(7 to i64)` passed a raw i64
+            // where the callee loads a fat { ptr, ptr } from the param
+            // slot (segfault). Re-check with the updated expected type;
+            // skip when the arg already IS a fat slot/value.
+            if strcmp(expected_p_type.data to cstr, "{ ptr, ptr }" to cstr) == 0 and not arg_is_any_slot and strcmp(arg_type.data to cstr, "{ ptr, ptr }" to cstr) != 0:
+                arg_val = self.emit_box_to_any(arg_val, arg_type, arg_node)
+                arg_type = String.make("{ ptr, ptr }" to cstr)
             // Implicit String->cstr coercion at call-argument position: a
             // String-typed arg ({ ptr, i64, i64 } struct value) flowing
             // into a cstr param (LLVM ptr) must pass the .data pointer.
@@ -19567,7 +19851,15 @@ struct LLVMCodegen:
             var i as i64 = 0 to i64
             while i < count:
                 let decl as ptr[Node] = get_node_decl(decls, i)
-                if node_kind(decl) == NodeType.VarDecl or node_kind(decl) == NodeType.FieldDecl:
+                // #14: in a CLASS, a class-body VarDecl WITH an initializer
+                // is a class attribute (shared global slot emitted by
+                // emit_class_attr_globals) — NOT an instance field. Bare
+                // VarDecls stay instance fields. Structs keep the old
+                // behavior (initializer = per-instance field default).
+                let is_cls_attr14 as bool = False
+                if node_kind(node) == NodeType.ClassDecl and node_kind(decl) == NodeType.VarDecl and node_left(decl) != None to ptr[Node]:
+                    is_cls_attr14 = True
+                if (not is_cls_attr14) and (node_kind(decl) == NodeType.VarDecl or node_kind(decl) == NodeType.FieldDecl):
                     let f_nm as String = node_name(decl)
                     if f_nm.data != None to ptr[u8]:
                         let f_key as StringBuilder = StringBuilder.make()
