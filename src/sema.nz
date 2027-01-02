@@ -2792,6 +2792,16 @@ struct Sema:
                 if p != None to ptr[Node]:
                     self.declare_pass(p)
                 pi = pi + 1 to i64
+        elif nt == NodeType.ReturnStmt:
+            // Descend into the returned expression. Without this a list
+            // comprehension in `return [for x in ...: ...]` never got its
+            // loop variable declared (declare_pass created no scope for it),
+            // so the typecheck pass resolved `x` against the function scope
+            // and reported E0101 undeclared variable. resolve_pass and
+            // typecheck both already walk node_body — declare_pass was the
+            // odd one out.
+            if node_body(node) != None to ptr[Node]:
+                self.declare_pass(node_body(node))
         elif nt == NodeType.ImportDecl:
             self.load_imported_module(node)
 

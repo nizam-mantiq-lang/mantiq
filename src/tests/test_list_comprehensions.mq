@@ -100,6 +100,21 @@ fn test_string_comprehension():
     let _ as i32 = printf("  PASS: String List Comprehension\n" to cstr)
 
 
+// Regression: a comprehension in a `return` expression. declare_pass used
+// to skip ReturnStmt entirely, so the loop variable was never declared and
+// the typecheck reported E0101 undeclared variable.
+fn sum_doubled(nums as List[i32]) as List[i32]:
+    return [for x in nums: x * 2]
+
+
+fn test_comprehension_in_return():
+    let r as List[i32] = sum_doubled([1, 2, 3])
+    assert_true(r.length() == 3 to i64, "comp-in-return length must be 3" to cstr)
+    assert_true(r[0 to i64] == 2 to i32, "comp-in-return [0] must be 2" to cstr)
+    assert_true(r[2 to i64] == 6 to i32, "comp-in-return [2] must be 6" to cstr)
+    let _ as i32 = printf("  PASS: comprehension in return statement\n" to cstr)
+
+
 fn main() as i32:
     let _ as i32 = printf("=== Running Inline List Comprehensions Test Suite ===\n" to cstr)
     test_ast_lowering_and_sema()
@@ -107,5 +122,6 @@ fn main() as i32:
     test_range_comprehension()
     test_filtered_comprehension()
     test_string_comprehension()
+    test_comprehension_in_return()
     let _ as i32 = printf("All Inline List Comprehension tests PASSED!\n" to cstr)
     return 0
