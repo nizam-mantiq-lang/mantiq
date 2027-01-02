@@ -125,7 +125,7 @@ def main(argv=None):
         base, _ = os.path.splitext(args.input)
         out_path = f"{base}.nz"
 
-    transpiler = Transpiler(foreign_mode=args.foreign_mode, workspace_root=args.workspace_root)
+    transpiler = Transpiler(foreign_mode=args.foreign_mode, workspace_root=args.workspace_root, syntax=args.syntax)
     try:
         transpiled = transpiler.transpile_file(args.input, out_path)
     except Exception as e:

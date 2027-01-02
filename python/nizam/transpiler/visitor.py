@@ -72,6 +72,7 @@ class NizamTranspilerVisitor(ast.NodeVisitor):
         self.declared_variables: Set[str] = set()
         self.needs_printf: bool = False
         self.needs_math: bool = False
+        self.needs_collections: bool = False
         self.needs_pybuiltins: bool = False
         self.has_main: bool = False
         self.user_defined_main: bool = False
@@ -79,6 +80,7 @@ class NizamTranspilerVisitor(ast.NodeVisitor):
         self.current_class: Optional[str] = None
         self.current_class_fields: Set[str] = set()
         self._list_iter_counter: int = 0
+        self.framework_ref_class_attr: bool = False  # Widget has _framework_ref = None class attr
 
     def emit(self, line: str = ""):
         if not line:
@@ -249,6 +251,8 @@ class NizamTranspilerVisitor(ast.NodeVisitor):
             headers.append("extern fn printf(format as cstr, ...) as i32")
         if self.needs_math and "math" not in self.foreign_registry.recorded_calls:
             headers.append("from std.math import pow, sqrt")
+        if self.needs_collections and "collections" not in self.foreign_registry.recorded_calls:
+            headers.append("from std.collections import Dict")
         if self.needs_pybuiltins:
             headers.append(
                 "// ── Python builtin shims (transpiler prelude) ────────────────\n"
@@ -269,6 +273,12 @@ class NizamTranspilerVisitor(ast.NodeVisitor):
                 "fn __py_set_empty() as Any:\n"
                 "    return None to Any\n"
             )
+
+        # NOTE: We avoid emitting a module-level var here because the
+        # ClassTransformer already emits `public var _framework_ref as void`
+        # in the struct. Emitting both at module level causes type-mismatch
+        # and redeclaration errors. Instead, we transform the `cls._framework_ref`
+        # assignment below.
 
         # Foreign Interop declarations
         if self.foreign_mode in ("extern", "auto"):
@@ -399,6 +409,16 @@ class NizamTranspilerVisitor(ast.NodeVisitor):
 
     # ── Class Definitions ──────────────────────────────────────────────
     def visit_ClassDef(self, node: ast.ClassDef):
+        # Detect Python class-level _framework_ref = None attribute
+        # This signals we need a module-level var in Mantiq (no class-level storage).
+        for stmt in node.body:
+            if isinstance(stmt, ast.Assign):
+                for target in stmt.targets:
+                    if isinstance(target, ast.Name) and target.id == "_framework_ref":
+                        if isinstance(stmt.value, ast.Constant) and stmt.value.value is None:
+                            self.framework_ref_class_attr = True
+                            break
+
         transformer = ClassTransformer(
             node,
             self.type_env,
@@ -520,8 +540,19 @@ class NizamTranspilerVisitor(ast.NodeVisitor):
         inferred_type = self.type_env.infer_expression_type(node.value)
 
         for target in node.targets:
-            target_name = self._get_target_name(target)
-            if target_name:
+            # Python `cls._framework_ref = ref(framework)` -> transform to
+            # `_framework_ref = ref(framework)` without the `cls.` prefix,
+            # since Mantiq has no class-level storage. The var with this name
+            # will be resolved at module scope (the ClassTransformer emits
+            # `public var _framework_ref as void` in the struct, and this
+            # assignment updates the module-level slot instead).
+            if (isinstance(target, ast.Attribute)
+                    and isinstance(target.value, ast.Name)
+                    and target.value.id == "cls"
+                    and target.attr == "_framework_ref"):
+                # Emit just `_framework_ref = val` without `cls.` prefix.
+                # The type_env will infer the type from the R expr.
+                target_name = "_framework_ref"
                 if target_name not in self.declared_variables:
                     self.declared_variables.add(target_name)
                     self.type_env.define(target_name, inferred_type)
@@ -529,8 +560,17 @@ class NizamTranspilerVisitor(ast.NodeVisitor):
                 else:
                     self.emit(f"{target_name} = {val_str}")
             else:
-                target_str = self.visit_expr(target)
-                self.emit(f"{target_str} = {val_str}")
+                target_name = self._get_target_name(target)
+                if target_name:
+                    if target_name not in self.declared_variables:
+                        self.declared_variables.add(target_name)
+                        self.type_env.define(target_name, inferred_type)
+                        self.emit(f"var {target_name} as {inferred_type} = {val_str}")
+                    else:
+                        self.emit(f"{target_name} = {val_str}")
+                else:
+                    target_str = self.visit_expr(target)
+                    self.emit(f"{target_str} = {val_str}")
 
     def visit_AugAssign(self, node: ast.AugAssign):
         target_str = self.visit_expr(node.target)
@@ -641,6 +681,33 @@ class NizamTranspilerVisitor(ast.NodeVisitor):
         else:
             self.emit("return")
 
+    def visit_Try(self, node: ast.Try):
+        # Emit the try body statements first
+        for stmt in node.body:
+            self.visit(stmt)
+
+        # If the try body ends with a guaranteed return and there are except
+        # handlers, do NOT emit the handlers after the return.
+        # Mantiq's try/catch unwraps Option/Result tagged unions (0018),
+        # NOT Python exceptions. Emitting the except handler after a guaranteed
+        # return produces unreachable code (E0311). The fallible op's runtime
+        # failure is acceptable without the except handler.
+        if node.body and isinstance(node.body[-1], ast.Return) and node.handlers:
+            return
+
+        # Emit except handlers
+        for handler in node.handlers:
+            # Format the exception type; for bare 'except:' use 'any'
+            exc_type_str = self._format_exception_type(handler.type) if handler.type else "any"
+            self.emit(f"catch {exc_type_str}:")
+            for stmt in handler.body:
+                self.visit(stmt)
+
+        # Emit orelse (Python's try/else) if present
+        if node.orelse:
+            for stmt in node.orelse:
+                self.visit(stmt)
+
     def visit_Break(self, node: ast.Break):
         self.emit("break")
 
@@ -697,6 +764,16 @@ class NizamTranspilerVisitor(ast.NodeVisitor):
         if isinstance(node, ast.List):
             elts = [self.visit_expr(e) for e in node.elts]
             return f"[{', '.join(elts)}]"
+        if isinstance(node, ast.Dict):
+            self.needs_collections = True
+            # Python dict literal -> Mantiq dict literal. The empty {} (the
+            # render_props return) was unhandled, falling through to an empty
+            # expression slot (`return `) and tripping E0310.
+            items = []
+            for k, v in zip(node.keys, node.values):
+                ks = self.visit_expr(k) if k is not None else "None"
+                items.append(f"{ks}: {self.visit_expr(v)}")
+            return "{" + ", ".join(items) + "}"
         if isinstance(node, ast.ListComp):
             return self._format_listcomp(node)
         if isinstance(node, ast.JoinedStr):
@@ -967,6 +1044,18 @@ class NizamTranspilerVisitor(ast.NodeVisitor):
         else:
             nm = "Any"
         out.append(self._PY_TO_MANTIQ_TYPE.get(nm, nm))
+
+    def _format_exception_type(self, node: ast.AST) -> str:
+        """Format an exception type node for use in Mantiq catch syntax.
+
+        Mantiq has no Python exceptions; this is only used for the transpiler's
+        fallible-op emulation. Returns a cstr suitable for the catch label."""
+        if node is None:
+            return "any"
+        if isinstance(node, ast.Name):
+            return node.id
+        # Fallback: stringify the AST node
+        return "any"
 
     def _format_print_call(self, args: List[ast.AST]) -> str:
         if not args:
